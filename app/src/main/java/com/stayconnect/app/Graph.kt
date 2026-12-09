@@ -1,0 +1,131 @@
+package com.stayconnect.app
+
+import com.stayconnect.app.p2p.toHex
+
+import android.app.Application
+import android.content.Context
+import com.stayconnect.app.crypto.Identity
+import com.stayconnect.app.crypto.IdentityStore
+import com.stayconnect.app.data.AppDatabase
+import com.stayconnect.app.data.Repository
+import com.stayconnect.app.net.Api
+import com.stayconnect.app.p2p.BlockStore
+import com.stayconnect.app.p2p.Crawler
+import com.stayconnect.app.p2p.CrawlWorker
+import com.stayconnect.app.p2p.Market
+import com.stayconnect.app.p2p.NodeService
+import com.stayconnect.app.p2p.NotaryClient
+import com.stayconnect.app.p2p.NotaryCore
+import com.stayconnect.app.p2p.YggNode
+import com.stayconnect.app.p2p.hexToBytes
+import com.stayconnect.app.p2p.P2pClient
+import com.stayconnect.app.p2p.P2pDatabase
+import com.stayconnect.app.p2p.ServerRegistry
+import com.stayconnect.app.photo.PhotoAnalyzer
+import com.stayconnect.app.sync.SyncEngine
+import com.stayconnect.app.sync.SyncWorker
+import com.stayconnect.app.wigle.WigleClient
+import kotlinx.coroutines.launch
+import org.osmdroid.config.Configuration
+import java.io.File
+
+/** Простейший контейнер зависимостей приложения. */
+object Graph {
+    lateinit var app: Context; private set
+    val db by lazy { AppDatabase.get(app) }
+    val settings by lazy { Settings(app) }
+    val identity: Identity get() = IdentityStore.get(app)
+    val api by lazy { Api(settings) { identity } }
+    val repo by lazy { Repository(db, settings) { identity } }
+    val sync: SyncEngine by lazy { SyncEngine(db, settings, p2pDao, { blocks }, { dist }) { identity } }
+    val wigle by lazy { WigleClient(settings) }
+    val analyzer by lazy { PhotoAnalyzer(app, api, settings) }
+    val openRouter by lazy { com.stayconnect.app.net.OpenRouterClient(app, settings) }
+
+    // Распределённая сеть поверх Yggdrasil
+    /** База распределённой сети — нужна и для служебных операций (упаковка файла). */
+    val p2pDatabase by lazy { P2pDatabase.get(app) }
+    val p2pDao by lazy { p2pDatabase.dao() }
+    val blocks: BlockStore by lazy { BlockStore(app, p2pDao) { dist.allow(it) } }
+    val p2pClient by lazy { P2pClient() }
+    val servers by lazy { ServerRegistry(p2pDao, p2pClient, settings) }
+    val notary by lazy { NotaryClient(app, p2pClient, settings, servers) { identity } }
+    val dist: com.stayconnect.app.p2p.DistService by lazy {
+        com.stayconnect.app.p2p.DistService({ market }, notary, servers, p2pDao, { blocks }, p2pClient,
+            com.stayconnect.app.p2p.LibraryIndex(p2pDao, blocks), settings) { identity }
+    }
+    val market: Market by lazy { Market(app, p2pDao, blocks, p2pClient, notary, settings, db, { identity }, { crawler }) { servers } }
+    val crawler: Crawler by lazy {
+        Crawler(app, p2pDao, blocks, p2pClient, settings, { identity }, { market }, { servers }) {
+            dist.update()
+            runCatching { dist.autoGrantKeys() } // админ-узел: оплатившим выдать ключ БД автоматически
+            sync.syncNow()
+            com.stayconnect.app.wifi.SignalRecorder.ingest()
+        }
+    }
+
+    /** Движок нотариуса (общее Rust-ядро), если этот телефон сам ведёт журнал своей сети. */
+    @Volatile
+    var notaryEngine: NotaryCore? = null
+        private set
+
+    /** Запустить нотариуса на телефоне: восстановить журнал из базы и начать подписывать новые записи. */
+    suspend fun startNotaryEngine() {
+        val seedHex = settings.notaryOwnSeed ?: run {
+            val s = com.google.crypto.tink.subtle.Random.randBytes(32)
+            settings.notaryOwnSeed = s.toHex()
+            s.toHex()
+        }
+        notaryEngine?.close()
+        val core = NotaryCore.open(seedHex.hexToBytes(), identity.signPub.toHex())
+        core.load(p2pDao.ledger(core.notaryHex).map { it.raw })
+        notaryEngine = core
+        YggNode.notary = true
+        // Активную сеть телефона на СВОЮ НЕ переключаем — используем действующую сеть.
+        // Если раньше переключились на свою сеть — возвращаемся к действующей.
+        if (settings.notaryKey == core.notaryHex) {
+            settings.notaryKey = null
+            settings.notaryInfoHex = null
+        }
+    }
+
+    /**
+     * Этот узел избран нотариусом: запустить движок. Активную сеть телефона не меняем —
+     * он остаётся в действующей сети (журнал общий; перенос записи нотариуса в неё — следующий шаг).
+     */
+    suspend fun becomeNotary() {
+        startNotaryEngine()
+        // Не активируем свою сеть и не регистрируемся в ней — остаёмся в действующей сети.
+        runCatching { servers.chooseActiveIfNeeded() }
+        runCatching { market.refreshLedger() }
+    }
+
+    fun stopNotaryEngine() {
+        notaryEngine?.close()
+        notaryEngine = null
+        YggNode.notary = false
+    }
+
+    fun init(context: Context) {
+        app = context.applicationContext
+        Lang.init(app)
+    }
+}
+
+class StayConnectApp : Application() {
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    override fun onCreate() {
+        super.onCreate()
+        Graph.init(this)
+        Configuration.getInstance().apply {
+            userAgentValue = packageName
+            osmdroidBasePath = File(cacheDir, "osmdroid")
+            osmdroidTileCache = File(cacheDir, "osmdroid/tiles")
+        }
+        SyncWorker.schedulePeriodic(this)
+        CrawlWorker.schedule(this)
+        if (Graph.settings.nodePersistent || Graph.settings.notaryEnabled) runCatching { NodeService.setEnabled(this, true) }
+        // Участвует в выборах: движок нотариуса запустится, только если этот узел изберут.
+        if (Graph.settings.notaryEnabled) runCatching { com.stayconnect.app.p2p.Election.start(this) }
+    }
+}

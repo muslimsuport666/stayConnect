@@ -1,0 +1,7 @@
+# Кросс-линковка под Android (NDK). Пути берём как в scripts/build-ygg.sh; реальный путь к NDK
+# передаёт scripts/build-core.sh через переменные CARGO_TARGET_*_LINKER, здесь — запасной вариант.
+[target.aarch64-linux-android]
+# задаётся из build-core.sh: CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER
+
+[target.armv7-linux-androideabi]
+# задаётся из build-core.sh: CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER

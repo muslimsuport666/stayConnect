@@ -1,0 +1,28 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+keystore.properties
+*.jks
+*.apk
+server/data/
+server/data-run.log
+server/stayconnect-server
+rainbow/target/
+rainbow/data/
+
+# Rust-сборки
+target/
+
+# Локальные БД и логи
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Собранные бинарники и дубли исходников
+server/server
+app/src.zip
