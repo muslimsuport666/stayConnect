@@ -72,9 +72,10 @@ class P2pClient {
         call("POST", "$base/p2p/v1/announce", rec.raw)
     }
 
-    suspend fun index(base: String, since: Long): List<IndexItem> {
-        val r = BinReader(call("GET", "$base/p2p/v1/index?since=$since"))
-        val n = r.uv().coerceAtMost(50_000)
+    suspend fun index(base: String, since: Long, offset: Int = 0): List<IndexItem> {
+        val r = BinReader(call("GET", "$base/p2p/v1/index?since=$since&offset=$offset"))
+        val n = r.uv()
+        if (n > 20_000) throw BinException("index page too large")
         return (0 until n.toInt()).map { IndexItem(r.fixed(16), r.fixed(32), r.u64()) }
     }
 

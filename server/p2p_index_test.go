@@ -14,8 +14,12 @@ import (
 
 // indexSince — что сервер отдаёт по запросу «что нового после since».
 func indexSince(t *testing.T, p *P2PNode, since int64) []string {
+	return indexPage(t, p, since, 0)
+}
+
+func indexPage(t *testing.T, p *P2PNode, since int64, offset int) []string {
 	t.Helper()
-	req := httptest.NewRequest("GET", "/p2p/v1/index?since="+strconv.FormatInt(since, 10), nil)
+	req := httptest.NewRequest("GET", "/p2p/v1/index?since="+strconv.FormatInt(since, 10)+"&offset="+strconv.Itoa(offset), nil)
 	rec := httptest.NewRecorder()
 	p.handleIndex(rec, req)
 	r := NewR(rec.Body.Bytes())
@@ -92,6 +96,58 @@ func TestIndexByTime(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("новая версия не заменила старую: %v", got)
+	}
+}
+
+func TestIndexOffsetPages(t *testing.T) {
+	_, p, _ := testNotary(t)
+	p.allow = func([32]byte) bool { return true }
+	a := newActor("offset-page")
+	signer := &ServerIdentity{Sign: a.priv, Box: a.box}
+	libPriv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	var libBox [32]byte
+	copy(libBox[:], libPriv.PublicKey().Bytes())
+	base := time.Now().UnixMilli() - 10000
+	for i := 0; i < 3; i++ {
+		var id [16]byte
+		id[0] = byte(i + 1)
+		storeLib(t, p, signer, libBox, id, 1, base+int64(i))
+	}
+
+	first := indexPage(t, p, base-1, 0)
+	second := indexPage(t, p, base-1, 2)
+	if len(first) != 3 || len(second) != 1 || first[2] != second[0] {
+		t.Fatalf("offset pagination mismatch: first=%v second=%v", first, second)
+	}
+}
+
+func TestBlocksSincePages(t *testing.T) {
+	_, p, _ := testNotary(t)
+	p.allow = func([32]byte) bool { return true }
+	a := newActor("page")
+	signer := &ServerIdentity{Sign: a.priv, Box: a.box}
+	libPriv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	var libBox [32]byte
+	copy(libBox[:], libPriv.PublicKey().Bytes())
+
+	base := time.Now().UnixMilli() - 10000
+	for i := 0; i < 3; i++ {
+		var id [16]byte
+		id[0] = byte(i + 1)
+		storeLib(t, p, signer, libBox, id, 1, base)
+	}
+
+	first := p.BlocksSince(0, [16]byte{}, false, 2)
+	if len(first) != 2 {
+		t.Fatalf("первая страница объектов: %d", len(first))
+	}
+	last := first[len(first)-1]
+	second := p.BlocksSince(last.StoredAt, last.ID, true, 2)
+	if len(second) != 1 {
+		t.Fatalf("страницы объектов: %d и %d", len(first), len(second))
+	}
+	if first[0].ID[0] != 1 || first[1].ID[0] != 2 || second[0].ID[0] != 3 {
+		t.Fatalf("неверный порядок страниц: %v, %v", first, second)
 	}
 }
 

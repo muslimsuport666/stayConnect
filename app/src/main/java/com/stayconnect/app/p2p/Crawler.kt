@@ -11,11 +11,13 @@ import com.stayconnect.app.crypto.Identity
 import com.stayconnect.app.data.DbProgress
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -65,6 +67,8 @@ class Crawler(
         val started = System.currentTimeMillis()
         val me = NodeRecord.build(identity(), yggBytes(YggNode.address!!), YggNode.STORE_PORT, YggNode.persistent)
         val newRecords = AtomicInteger(0)
+        val reservedRecords = AtomicInteger(0)
+        val blockGate = Semaphore(MAX_BLOCK_DOWNLOADS)
         val reachable = AtomicInteger(0)
         val visited = HashSet<String>()
         val queue = ArrayDeque<PeerEntity>()
@@ -74,7 +78,9 @@ class Crawler(
         runCatching { market().refreshLedger() }.onFailure { Log.w(TAG, "ledger", it) }
         val servers = registry().p2pServers()
         val server = servers.firstOrNull()
-        for (s in servers) if (visit(s, null, me, newRecords)) reachable.incrementAndGet()
+        for (s in servers) {
+            if (visit(s, null, me, newRecords, reservedRecords, blockGate)) reachable.incrementAndGet()
+        }
         dao.peers().sortedWith(compareByDescending<PeerEntity> { it.persistent }.thenByDescending { it.lastOk }).forEach(queue::addLast)
 
         while (queue.isNotEmpty() && visited.size < MAX_PEERS && System.currentTimeMillis() - started < MAX_TIME) {
@@ -83,7 +89,7 @@ class Crawler(
             coroutineScope {
                 batch.map { p ->
                     async {
-                        val ok = visit(client.nodeUrl(p.ygg, p.port), p, me, newRecords)
+                        val ok = visit(client.nodeUrl(p.ygg, p.port), p, me, newRecords, reservedRecords, blockGate)
                         if (ok) reachable.incrementAndGet()
                     }
                 }.awaitAll()
@@ -113,46 +119,91 @@ class Crawler(
     }
 
     /** Один узел: соседи, новые записи, объявление о себе. */
-    private suspend fun visit(base: String, peer: PeerEntity?, me: NodeRecord, newRecords: AtomicInteger): Boolean {
+    private suspend fun visit(
+        base: String,
+        peer: PeerEntity?,
+        me: NodeRecord,
+        newRecords: AtomicInteger,
+        reservedRecords: AtomicInteger,
+        blockGate: Semaphore,
+    ): Boolean {
         val now = System.currentTimeMillis()
         return try {
             client.peers(base).forEach { raw -> runCatching { rememberPeer(NodeRecord.parse(raw)) } }
             val since = peer?.indexSince ?: settings.serverIndexSince
-            // Полная копия: забираем все объекты сети, которых у нас нет или есть старее.
-            // Сначала отсекаем уже известное — качать зря нечего.
-            val wanted = client.index(base, since)
-                .filter { item ->
+            val pullComplete = AtomicBoolean(true)
+            var offset = 0
+            var previousPage: Triple<Int, String, String>? = null
+            while (true) {
+                // Offset pagination lets new Rust/Go/Android peers exchange indexes larger than 20k.
+                val page = client.index(base, since, offset)
+                if (page.isEmpty()) break
+                val pageKey = Triple(page.size, page.first().id.toHex(), page.last().id.toHex())
+                if (offset > 0 && pageKey == previousPage) break
+                previousPage = pageKey
+                val candidates = page.filter { item ->
                     val known = dao.objectById(item.id.toHex())
                     known == null || known.version < item.version
                 }
-                .take(maxOf(0, MAX_NEW_RECORDS - newRecords.get()))
-            if (wanted.isNotEmpty()) {
-                // Блоки качаем одновременно: по очереди обход одного узла с сотней объектов тянулся минутами.
-                val gate = Semaphore(6)
-                coroutineScope {
-                    wanted.map { item ->
-                        async {
-                            gate.withPermit {
-                                runCatching { blocks.putAny(client.block(base, item.cid.toHex())) }
-                                    .onSuccess { if (it) newRecords.incrementAndGet() }
+                val reserved = reserveRecords(reservedRecords, candidates.size)
+                val wanted = candidates.take(reserved)
+                if (wanted.size < candidates.size) pullComplete.set(false)
+                if (wanted.isNotEmpty()) {
+                    coroutineScope {
+                        wanted.map { item ->
+                            async {
+                                try {
+                                    val added = blockGate.withPermit {
+                                        blocks.putAny(client.block(base, item.cid.toHex()))
+                                    }
+                                    if (added) newRecords.incrementAndGet()
+                                    else reservedRecords.decrementAndGet()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    pullComplete.set(false)
+                                    reservedRecords.decrementAndGet()
+                                    Log.w(TAG, "block ${item.cid.toHex()} from $base failed", e)
+                                }
                             }
                         }
-                    }.awaitAll()
+                        .awaitAll()
+                    }
                 }
+                if (page.size < INDEX_PAGE_SIZE || wanted.size < candidates.size) break
+                offset += page.size
             }
             runCatching { client.announce(base, me) }
             if (peer != null) {
-                dao.upsertPeer((dao.peer(peer.signKey) ?: peer).copy(lastOk = now, lastTry = now, failures = 0, indexSince = now - 60_000))
+                val old = dao.peer(peer.signKey) ?: peer
+                dao.upsertPeer(
+                    old.copy(
+                        lastOk = now,
+                        lastTry = now,
+                        failures = 0,
+                        indexSince = if (pullComplete.get()) now - 60_000 else old.indexSince,
+                    )
+                )
             } else {
-                settings.serverIndexSince = now - 60_000
+                if (pullComplete.get()) settings.serverIndexSince = now - 60_000
             }
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (peer != null) {
                 val cur = dao.peer(peer.signKey) ?: peer
                 dao.upsertPeer(cur.copy(lastTry = now, failures = cur.failures + 1))
             }
             false
+        }
+    }
+
+    private fun reserveRecords(reserved: AtomicInteger, requested: Int): Int {
+        while (true) {
+            val current = reserved.get()
+            val count = minOf(requested, (MAX_NEW_RECORDS - current).coerceAtLeast(0))
+            if (reserved.compareAndSet(current, current + count)) return count
         }
     }
 
@@ -164,6 +215,8 @@ class Crawler(
         private const val MAX_PEERS = 500
         private const val MAX_TIME = 10 * 60_000L
         private const val PARALLEL = 6
+        private const val MAX_BLOCK_DOWNLOADS = 6
         private const val MAX_NEW_RECORDS = 5000
+        private const val INDEX_PAGE_SIZE = 20_000
     }
 }

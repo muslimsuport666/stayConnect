@@ -119,7 +119,8 @@ object StorageServer {
             method == "GET" && path == "/p2p/v1/index" -> {
                 val since = query.split('&').firstOrNull { it.startsWith("since=") }?.substringAfter('=')?.toLongOrNull() ?: 0
                 // Все объекты, которые хранит телефон: каталог, база знаний (зашифрована), личные записи и доступы.
-                val items = dao.objectsSince(since)
+                val offset = query.split('&').firstOrNull { it.startsWith("offset=") }?.substringAfter('=')?.toIntOrNull()?.coerceIn(0, 2_000_000) ?: 0
+                val items = dao.objectsSince(since, 20_000, offset)
                 val w = BinWriter().uv(items.size.toLong())
                 items.forEach { w.fixed(it.id.hexToBytes()).fixed(it.cid.hexToBytes()).u64(it.version) }
                 Resp(200, w.toByteArray())

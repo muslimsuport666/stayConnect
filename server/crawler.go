@@ -23,15 +23,21 @@ type Crawler struct {
 	interval time.Duration
 
 	mu   sync.Mutex
-	pull map[string]uint64 // с какого момента забирали у соседа
-	push map[string]uint64 // с какого момента раздавали соседу
+	pull map[string]uint64      // с какого момента забирали у соседа
+	push map[string]blockCursor // позиция в индексе объектов, раздаваемых соседу
 	stop chan struct{}
+}
+
+type blockCursor struct {
+	since    uint64
+	afterID  [16]byte
+	hasAfter bool
 }
 
 func NewCrawler(node *P2PNode, socks string, interval time.Duration) *Crawler {
 	c := &Crawler{
 		node: node, interval: interval,
-		pull: map[string]uint64{}, push: map[string]uint64{},
+		pull: map[string]uint64{}, push: map[string]blockCursor{},
 		stop: make(chan struct{}),
 	}
 	c.client = &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{
@@ -95,6 +101,7 @@ func (c *Crawler) crawlPeer(base string) error {
 	r := NewR(raw)
 	n := r.UV()
 	started := uint64(time.Now().UnixMilli())
+	pullComplete := true
 	for i := uint64(0); i < n && r.Err() == nil; i++ {
 		var id [16]byte
 		copy(id[:], r.Fixed(16))
@@ -105,28 +112,46 @@ func (c *Crawler) crawlPeer(base string) error {
 		}
 		block, err := c.get(fmt.Sprintf("%s/p2p/v1/block/%x", base, cid))
 		if err != nil {
+			pullComplete = false
+			log.Printf("обход: блок %x с %s не получен: %v", cid, base, err)
 			continue
 		}
 		if err := c.node.StoreBlock(block); err != nil {
+			pullComplete = false
 			log.Printf("обход: объект не сохранён: %v", err)
 		}
 	}
 	if r.Err() != nil {
 		return r.Err()
 	}
-	c.setCursor(c.pull, base, started-60_000)
+	if pullComplete {
+		c.setCursor(c.pull, base, started-60_000)
+	}
 	// 3. Раздаём своё: сосед заберёт у нас то, чего у него нет.
-	pushSince := c.cursor(c.push, base)
-	for _, ref := range c.node.BlocksSince(pushSince, 500) {
+	pushAt := c.pushCursor(base)
+	refs := c.node.BlocksSince(pushAt.since, pushAt.afterID, pushAt.hasAfter, 500)
+	sent := 0
+	for _, ref := range refs {
 		block := c.node.Block(ref.CID)
 		if len(block) == 0 {
-			continue
+			log.Printf("обход: локальный блок %x отсутствует", ref.CID)
+			break
 		}
 		if err := c.put(base+"/p2p/v1/block", block); err != nil {
 			log.Printf("обход: объект не раздан: %v", err)
+			break
 		}
+		sent++
 	}
-	c.setCursor(c.push, base, started)
+	nextPushAt := pushAt
+	if sent > 0 {
+		lastSent := refs[sent-1]
+		nextPushAt = blockCursor{since: lastSent.StoredAt, afterID: lastSent.ID, hasAfter: true}
+	}
+	if sent == len(refs) && len(refs) < 500 {
+		nextPushAt = blockCursor{since: started}
+	}
+	c.setPushCursor(base, nextPushAt)
 	return nil
 }
 
@@ -140,6 +165,18 @@ func (c *Crawler) setCursor(m map[string]uint64, base string, v uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m[base] = v
+}
+
+func (c *Crawler) pushCursor(base string) blockCursor {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.push[base]
+}
+
+func (c *Crawler) setPushCursor(base string, cursor blockCursor) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.push[base] = cursor
 }
 
 func (c *Crawler) get(u string) ([]byte, error) {

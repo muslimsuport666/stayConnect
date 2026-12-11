@@ -170,6 +170,7 @@ func TestCrawlerTakesBlocksFromPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	cid := sha256.Sum256(obj)
+	blockAvailable := false
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/p2p/v1/index":
@@ -180,7 +181,11 @@ func TestCrawlerTakesBlocksFromPeer(t *testing.T) {
 			out.U64(1)
 			w.Write(out.Out())
 		case strings.HasPrefix(r.URL.Path, "/p2p/v1/block/"):
-			w.Write(obj)
+			if !blockAvailable {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(obj)
 		case r.URL.Path == "/p2p/v1/announce":
 			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/p2p/v1/block" && r.Method == http.MethodPut:
@@ -195,7 +200,17 @@ func TestCrawlerTakesBlocksFromPeer(t *testing.T) {
 	if err := c.crawlPeer(peer.URL); err != nil {
 		t.Fatalf("обход узла: %v", err)
 	}
+	if c.cursor(c.pull, peer.URL) != 0 {
+		t.Fatal("курсор pull сдвинулся, хотя блок не был получен")
+	}
+	blockAvailable = true
+	if err := c.crawlPeer(peer.URL); err != nil {
+		t.Fatalf("повторный обход узла: %v", err)
+	}
 	if !p.HasVersion(id, 1) {
 		t.Fatal("объект соседа не сохранён")
+	}
+	if c.cursor(c.pull, peer.URL) == 0 {
+		t.Fatal("курсор pull не сдвинулся после успешной загрузки")
 	}
 }

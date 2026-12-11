@@ -177,7 +177,8 @@ interface P2pDao {
 
     @Upsert suspend fun upsertObject(o: ObjectEntity)
     @Query("SELECT * FROM objects WHERE id = :id") suspend fun objectById(id: String): ObjectEntity?
-    @Query("SELECT * FROM objects WHERE storedAt > :since ORDER BY storedAt LIMIT 20000") suspend fun objectsSince(since: Long): List<ObjectEntity>
+    @Query("SELECT * FROM objects WHERE storedAt > :since ORDER BY storedAt, id LIMIT :limit OFFSET :offset")
+    suspend fun objectsSince(since: Long, limit: Int, offset: Int): List<ObjectEntity>
     @Query("SELECT * FROM objects WHERE magic = :magic AND opened = 0") suspend fun unopened(magic: String): List<ObjectEntity>
     @Query("SELECT * FROM objects WHERE magic = :magic") suspend fun objectsOf(magic: String): List<ObjectEntity>
     @Query("SELECT * FROM objects WHERE signer = :signer AND magic != 'SCR1'") suspend fun objectsBy(signer: String): List<ObjectEntity>

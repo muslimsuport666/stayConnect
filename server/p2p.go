@@ -249,15 +249,31 @@ func (p *P2PNode) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if since < ^uint64(0) {
 		since++ // ищем записи строго новее since
 	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > 2_000_000 {
+		http.Error(w, "offset too large", http.StatusBadRequest)
+		return
+	}
 	out := &W{}
 	var items [][]byte
 	p.db.View(func(tx *bolt.Tx) error {
 		// Идём по индексу по времени: только новое, без обхода всего индекса.
 		// Раньше здесь просматривался весь p_index — обход сети дёргает эту выборку сотни раз.
 		c := tx.Bucket(bIndexTime).Cursor()
-		for k, v := c.Seek(u64key(since)); k != nil && len(items) < 20000; k, v = c.Next() {
+		skipped := 0
+		for k, v := c.Seek(u64key(since)); k != nil; k, v = c.Next() {
 			if len(v) != 40 || len(k) != 24 {
 				continue
+			}
+			if skipped < offset {
+				skipped++
+				continue
+			}
+			if len(items) == 20000 {
+				break
 			}
 			items = append(items, append(append([]byte(nil), k[8:24]...), v[:40]...))
 		}
@@ -287,17 +303,29 @@ func (p *P2PNode) Peers() []NodeRec {
 
 // BlockRef — объект сети: его адрес (cid) и версия.
 type BlockRef struct {
-	ID      [16]byte
-	CID     [32]byte
-	Version uint64
+	ID       [16]byte
+	CID      [32]byte
+	Version  uint64
+	StoredAt uint64
 }
 
-// BlocksSince — объекты, сохранённые позже отметки: их сервер раздаёт соседям.
-func (p *P2PNode) BlocksSince(since uint64, limit int) []BlockRef {
+// BlocksSince — страница объектов, сохранённых после отметки: их сервер раздаёт соседям.
+func (p *P2PNode) BlocksSince(since uint64, afterID [16]byte, hasAfter bool, limit int) []BlockRef {
 	var out []BlockRef
+	if limit <= 0 {
+		return out
+	}
 	p.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bIndexTime).Cursor()
-		for k, v := c.Seek(u64key(since)); k != nil && len(out) < limit; k, v = c.Next() {
+		seek := u64key(since)
+		if hasAfter {
+			seek = timeKey(since, afterID[:])
+		}
+		k, v := c.Seek(seek)
+		if hasAfter && string(k) == string(seek) {
+			k, v = c.Next()
+		}
+		for ; k != nil && len(out) < limit; k, v = c.Next() {
 			if len(k) != 24 || len(v) != 40 {
 				continue
 			}
@@ -305,6 +333,7 @@ func (p *P2PNode) BlocksSince(since uint64, limit int) []BlockRef {
 			copy(ref.ID[:], k[8:24])
 			copy(ref.CID[:], v[:32])
 			ref.Version = binary.BigEndian.Uint64(v[32:40])
+			ref.StoredAt = binary.BigEndian.Uint64(k[:8])
 			out = append(out, ref)
 		}
 		return nil

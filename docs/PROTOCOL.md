@@ -20,7 +20,7 @@ HTTP-сервер приложения `127.0.0.1:7700`. Сервер делае
 
 `CID = SHA-256(весь блок)`. Ключи подписи — Ed25519, ключи шифрования — X25519.
 
-## Запись (`SCR1`)
+## Запись (`SCR1` / `SCR2`)
 
 ```
 "SCR1" I16 id  u64 version  K32 owner
@@ -31,6 +31,10 @@ uv n  { K32 signKey  K32 boxKey  A16 ygg  u8 shareIndex } × n     -- храни
 bytes nonce(12)  bytes ciphertext
 S64 sig    -- Ed25519(owner, всё до sig)
 ```
+
+`SCR2` имеет те же поля, что `SCR1`, но после `bytes ciphertext` содержит
+`bytes memberKey` — ключ данных, завернутый общим ключом участника (`info = "SCRM" ‖ id`).
+Пароль, заметка и камера остаются в шифротексте и не передаются в открытом виде.
 
 `ciphertext = AES-256-GCM(K, private, aad = "SCR1" ‖ id ‖ owner)`, где
 `private = "SCP1" str password  str note  str camera`.
@@ -98,15 +102,22 @@ S64 notarySig
 | `GET /node` | `SCN1` этого узла |
 | `GET /peers` | `uv n` + n × `bytes SCN1` |
 | `POST /announce` (тело `SCN1`) | 204 |
-| `GET /index?since=ms` | `uv n` + n × `{I16 id  H32 cid  u64 version}` |
-| `GET /block/<cid hex>` | `SCR1` |
-| `PUT /block` (тело `SCR1`) | 204 |
+| `GET /index?since=ms&offset=N` | `uv n` + n × `{I16 id  H32 cid  u64 version}`; до 20 000 объектов, `offset` — смещение в выборке |
+| `GET /block/<cid hex>` | подписанный блок (`SCR1`, `SCR2`, `SCK2`, `SCV1`, `SCG1` или `SCM1`) |
+| `PUT /block` (тело подписанного блока) | 204 |
 | `PUT /share` (тело `SCS1`) | 204 |
 | `POST /release` | см. ниже |
 
 `/release`: `bytes receipt(SCL1)  u8 index  u64 ts  S64 sig(receipt.actor, "SCREL1" ‖ receipt ‖ index ‖ ts)`.
 Хранитель проверяет подпись нотариуса, тип 3/5 (тип 3 — не старше 1 часа), что
 `receipt.publisher` = владелец доли, и возвращает `wrap(share, receipt.buyerBox, recordId‖index)`.
+
+Rust PC-сервер (`scserver`) хранит блоки в `SC_DATA/p2p/blocks/`, объявления узлов в
+`SC_DATA/p2p/peers/`, а курсоры синхронизации — в `SC_DATA/p2p/sync.bin`. При запуске он
+перепроверяет подписи и CID файлов. Для исходящих соединений к Yggdrasil-узлам используется
+локальный SOCKS5 `SC_SOCKS`; `SC_BOOTSTRAP` принимает список URL вида `http://[200::...]:7700`.
+Обход ограничен 500 скачиваниями и 500 отправками на узел за цикл; курсоры сохраняются между
+перезапусками. `offset` позволяет продолжить выборку, не пропуская записи после первых 20 000.
 
 Нотариус (`/n/v1`):
 

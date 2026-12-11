@@ -16,12 +16,20 @@ android {
         applicationId = "com.stayconnect.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 54
-        versionName = "7.7"
+        versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull() ?: 54
+        versionName = providers.gradleProperty("releaseVersionName").orNull ?: "7.7"
     }
 
     val keystoreProps = Properties().apply {
-        rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+        val env = System.getenv()
+        if (env["ANDROID_KEYSTORE_FILE"] != null) {
+            setProperty("storeFile", env.getValue("ANDROID_KEYSTORE_FILE"))
+            setProperty("storePassword", env.getValue("ANDROID_KEYSTORE_PASSWORD"))
+            setProperty("keyAlias", env.getValue("ANDROID_KEY_ALIAS"))
+            setProperty("keyPassword", env.getValue("ANDROID_KEY_PASSWORD"))
+        } else {
+            rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+        }
     }
     signingConfigs {
         if (keystoreProps.isNotEmpty()) {
