@@ -1,2 +1,0 @@
-- name: APK action
-  uses: WaterLemons2k/apk-action@v1.1.2
