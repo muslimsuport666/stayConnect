@@ -22,7 +22,12 @@ android {
 
     val keystoreProps = Properties().apply {
         val env = System.getenv()
-        if (env["ANDROID_KEYSTORE_FILE"] != null) {
+        if (
+            env["ANDROID_KEYSTORE_FILE"].orEmpty().isNotBlank() &&
+            env["ANDROID_KEYSTORE_PASSWORD"].orEmpty().isNotBlank() &&
+            env["ANDROID_KEY_ALIAS"].orEmpty().isNotBlank() &&
+            env["ANDROID_KEY_PASSWORD"].orEmpty().isNotBlank()
+        ) {
             setProperty("storeFile", env.getValue("ANDROID_KEYSTORE_FILE"))
             setProperty("storePassword", env.getValue("ANDROID_KEYSTORE_PASSWORD"))
             setProperty("keyAlias", env.getValue("ANDROID_KEY_ALIAS"))

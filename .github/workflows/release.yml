@@ -57,10 +57,11 @@ jobs:
              [ -z "$ANDROID_KEYSTORE_PASSWORD" ] ||
              [ -z "$ANDROID_KEY_ALIAS" ] ||
              [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::error::Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD repository secrets."
-            exit 1
+            echo "::warning::Android signing secrets are not configured; publishing an unsigned APK."
+            exit 0
           fi
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
       - name: Set release version
         id: version
