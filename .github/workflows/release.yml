@@ -80,7 +80,9 @@ jobs:
           ./gradlew :app:testDebugUnitTest :app:assembleRelease \
             -PreleaseVersionCode=${{ steps.version.outputs.code }} \
             -PreleaseVersionName=${{ steps.version.outputs.name }}
-          cp app/build/outputs/apk/release/app-release.apk \
+          apk="$(find app/build/outputs/apk/release -maxdepth 1 -name 'app-release*.apk' -print -quit)"
+          test -n "$apk"
+          cp "$apk" \
             "dist/stayconnect-android-${{ steps.version.outputs.name }}.apk"
 
       - name: Publish GitHub release
