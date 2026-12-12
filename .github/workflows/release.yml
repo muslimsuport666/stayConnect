@@ -46,6 +46,12 @@ jobs:
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Restore Android signing key
+        uses: actions/cache@v4
+        with:
+          path: .signing/release.jks
+          key: stayconnect-release-keystore-v1
+
       - name: Prepare Android signing key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -53,15 +59,32 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          mkdir -p "$GITHUB_WORKSPACE/.signing"
           if [ -z "$ANDROID_KEYSTORE_BASE64" ] ||
              [ -z "$ANDROID_KEYSTORE_PASSWORD" ] ||
              [ -z "$ANDROID_KEY_ALIAS" ] ||
              [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::warning::Android signing secrets are not configured; publishing an unsigned APK."
-            exit 0
+            if [ ! -f "$GITHUB_WORKSPACE/.signing/release.jks" ]; then
+              keytool -genkeypair \
+                -noprompt \
+                -keystore "$GITHUB_WORKSPACE/.signing/release.jks" \
+                -storepass "stayconnect-release" \
+                -keypass "stayconnect-release" \
+                -alias "stayconnect-release" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=stayConnect, OU=Android, O=stayConnect, L=Unknown, S=Unknown, C=Unknown"
+            fi
+            echo "ANDROID_KEYSTORE_FILE=$GITHUB_WORKSPACE/.signing/release.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=stayconnect-release" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=stayconnect-release" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=stayconnect-release" >> "$GITHUB_ENV"
+            echo "::warning::Repository signing secrets are not configured; using the persisted workflow signing key."
+          else
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           fi
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
-          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
       - name: Set release version
         id: version
@@ -71,17 +94,13 @@ jobs:
           echo "tag=main-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
 
       - name: Test and build Android release
-        env:
-          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ./gradlew :app:testDebugUnitTest :app:assembleRelease \
             -PreleaseVersionCode=${{ steps.version.outputs.code }} \
             -PreleaseVersionName=${{ steps.version.outputs.name }}
           apk="$(find app/build/outputs/apk/release -maxdepth 1 -name 'app-release*.apk' -print -quit)"
           test -n "$apk"
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose "$apk"
           cp "$apk" \
             "dist/stayconnect-android-${{ steps.version.outputs.name }}.apk"
 
