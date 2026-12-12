@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Person
@@ -64,7 +66,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -81,6 +85,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ProfileScreen(vm: MainViewModel, onAdmin: () -> Unit = {}, onLogs: () -> Unit = {}, onDbStatus: () -> Unit = {}) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val settings = Graph.settings
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -193,6 +198,18 @@ fun ProfileScreen(vm: MainViewModel, onAdmin: () -> Unit = {}, onLogs: () -> Uni
                         Text(str(R.string.s_cf7c9546))
                     }
                 }
+            }
+            Text(str(R.string.public_key_title), style = MaterialTheme.typography.labelMedium)
+            SelectionContainer {
+                Text(vm.meHex, style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick = {
+                clipboard.setText(AnnotatedString(vm.meHex))
+                scope.launch { snackbar.showSnackbar(str(R.string.public_key_copied)) }
+            }) {
+                Icon(Icons.Default.ContentCopy, null)
+                Spacer(Modifier.size(8.dp))
+                Text(str(R.string.public_key_copy))
             }
             OutlinedTextField(name, { name = it }, label = { Text(str(R.string.s_47932ebd)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
 

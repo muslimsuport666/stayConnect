@@ -141,7 +141,8 @@ object StorageServer {
 
             // Журнал нотариуса целиком есть у каждого узла: читать его можно и с телефона.
             method == "GET" && path == "/n/v1/ledger" -> {
-                val notary = Graph.notaryEngine?.notaryHex ?: Graph.settings.notaryKey ?: return Resp(404)
+                val notary = Graph.notaryEngine?.notaryHex ?: Graph.settings.notaryKey
+                    ?: return Resp(503, "notary unavailable".toByteArray())
                 val from = query.split('&').firstOrNull { it.startsWith("from=") }?.substringAfter('=')?.toLongOrNull() ?: 1
                 val rows = dao.ledger(notary).filter { it.seq >= from }.take(500)
                 val w = BinWriter().uv(rows.size.toLong())
@@ -156,10 +157,12 @@ object StorageServer {
             method == "GET" && path == "/p2p/v1/elect" -> Election.lastElect()?.let { Resp(200, it) } ?: Resp(404)
 
             // --- Телефон-нотариус: ведёт журнал сам (упрощённый сервер в приложении). ---
-            method == "GET" && path == "/n/v1/info" -> Graph.notaryEngine?.let { Resp(200, it.info()) } ?: Resp(404)
-            method == "POST" && path == "/n/v1/challenge" -> Graph.notaryEngine?.let { Resp(200, it.challenge()) } ?: Resp(404)
+            method == "GET" && path == "/n/v1/info" ->
+                Graph.notaryEngine?.let { Resp(200, it.info()) } ?: Resp(503, "notary unavailable".toByteArray())
+            method == "POST" && path == "/n/v1/challenge" ->
+                Graph.notaryEngine?.let { Resp(200, it.challenge()) } ?: Resp(503, "notary unavailable".toByteArray())
             method == "POST" && path == "/n/v1/tx" -> {
-                val eng = Graph.notaryEngine ?: return Resp(404, "not a notary".toByteArray())
+                val eng = Graph.notaryEngine ?: return Resp(503, "notary unavailable".toByteArray())
                 try {
                     Resp(200, eng.submit(body))
                 } catch (e: NotaryReject) {

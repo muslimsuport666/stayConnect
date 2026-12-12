@@ -723,6 +723,9 @@
     <string name="p2p_node_share">Share server address</string>
     <string name="p2p_node_share_title">StayConnect node address</string>
     <string name="p2p_node_share_message">Connect to my stayConnect node: %1$s\nBoth devices must be connected to Yggdrasil.</string>
+    <string name="public_key_title">Public key (hex)</string>
+    <string name="public_key_copy">Copy public key</string>
+    <string name="public_key_copied">Public key copied</string>
     <string name="p2p_node_starting">Starting node and syncing…</string>
     <string name="p2p_node_off">Node is off</string>
     <string name="device_attestation_required">This server still requires strict device attestation. Update/restart it with SC_ATTESTATION=off.</string>

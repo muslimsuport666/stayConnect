@@ -723,6 +723,9 @@
     <string name="p2p_node_share">Поделиться адресом сервера</string>
     <string name="p2p_node_share_title">Адрес узла stayConnect</string>
     <string name="p2p_node_share_message">Подключитесь к моему узлу stayConnect: %1$s\nОба устройства должны быть подключены к Yggdrasil.</string>
+    <string name="public_key_title">Публичный ключ (hex)</string>
+    <string name="public_key_copy">Копировать публичный ключ</string>
+    <string name="public_key_copied">Публичный ключ скопирован</string>
     <string name="p2p_node_starting">Запускаю ноду и синхронизирую данные…</string>
     <string name="p2p_node_off">Нода выключена</string>
     <string name="device_attestation_required">Этот сервер всё ещё требует строгую аттестацию. Обновите или перезапустите его с SC_ATTESTATION=off.</string>

@@ -206,7 +206,7 @@ class NotaryClient(
                     registry.report(base, true, (System.currentTimeMillis() - started).toInt())
                 }
             } catch (e: P2pException) {
-                if (e.code != 502 && e.code != 503 && e.code != 504) {
+                if (!e.isUnavailableNotaryEndpoint()) {
                     registry.report(base, true)
                     throw e
                 }
@@ -223,11 +223,17 @@ class NotaryClient(
         throw last ?: IllegalStateException(str(R.string.s_8afa9033))
     }
 
+    private fun P2pException.isUnavailableNotaryEndpoint(): Boolean =
+        code == 502 || code == 503 || code == 504 ||
+            (code == 404 && message in setOf("HTTP 404", "notary unavailable", "not a notary", "not found"))
+
     private class WrongNetwork(message: String) : Exception(message)
 
     /** Если активная сеть — наш собственный нотариус на телефоне, обращаемся к движку напрямую (без сети). */
     private fun localEngine(): NotaryCore? =
-        com.stayconnect.app.Graph.notaryEngine?.takeIf { it.notaryHex == settings.notaryKey }
+        com.stayconnect.app.Graph.notaryEngine?.takeIf {
+            settings.notaryKey == null || it.notaryHex == settings.notaryKey
+        }
 
     suspend fun info(): NotaryInfo {
         localEngine()?.let { eng ->
