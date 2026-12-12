@@ -34,7 +34,7 @@ fun scanOptions(prompt: String = str(R.string.s_3b06372a)): ScanOptions = ScanOp
     .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
     .setPrompt(prompt)
     .setBeepEnabled(false)
-    .setOrientationLocked(false)
+    .setOrientationLocked(true)
 
 /** Диалог долгой операции + показ сообщений ViewModel в snackbar. */
 @Composable
