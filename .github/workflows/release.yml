@@ -21,12 +21,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Test and build Rust server
-        run: |
-          cargo test --manifest-path core/Cargo.toml
-          cargo build --manifest-path core/Cargo.toml --release --bin scserver
-          mkdir -p dist
-          cp core/target/release/scserver dist/stayconnect-scserver-linux-x86_64
+      - name: Test and build Linux server bundle
+        run: ./scripts/build-server-linux.sh
 
       - uses: actions/setup-java@v5
         with:
@@ -109,9 +105,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${{ steps.version.outputs.tag }}" \
+            dist/stayconnect-server-linux-x86_64.tar.gz \
             dist/stayconnect-scserver-linux-x86_64 \
+            dist/stayconnect-tcp-node-linux-x86_64 \
             "dist/stayconnect-android-${{ steps.version.outputs.name }}.apk" \
             --target "$GITHUB_SHA" \
             --title "stayConnect ${{ steps.version.outputs.name }}" \
-            --notes "Automated Linux Rust server and signed Android build from $GITHUB_SHA." \
+            --notes "Linux Rust server bundle (including auto-starting Yggdrasil tcp_node) and signed Android build from $GITHUB_SHA." \
             --latest

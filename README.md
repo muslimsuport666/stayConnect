@@ -310,19 +310,25 @@ Rust PC-сервер пока не синхронизирует блоки с т
 
 ## Сервер
 
-В актуальных GitHub Releases публикуются Rust MVP для Linux x86_64 и подписанный APK Android.
-Rust-сервер хранит журнал баллов локально; он не заменяет прежний Go-бэкенд для P2P-обхода,
-синхронизации блоков, Raft-кластера, OCR и аппаратной аттестации.
+В Releases публикуется архив Linux x86_64 с Rust-сервером и встроенным `tcp_node`. При запуске сервер
+сам подключается к Yggdrasil, открывает HTTP-сервис только в overlay-сети, запускает локальный SOCKS5
+для P2P-синхронизации и предоставляет команды `help`, `status`, `peers`, `logs` и `quit`.
 
 ```bash
+tar -xzf stayconnect-server-linux-x86_64.tar.gz
+cd stayconnect-server-linux-x86_64
 mkdir -p data
-SC_HOST=0.0.0.0 SC_PORT=8090 SC_DATA=./data ./stayconnect-scserver-linux-x86_64
+SC_DATA=./data SC_BOOTSTRAP='http://[YGG_IPV6_ИЗВЕСТНОГО_УЗЛА]:7700' \
+  ./stayconnect-scserver-linux-x86_64
 ```
 
-Скачать бинарник можно со страницы **Releases** репозитория. Ключ нотариуса `data/scserver.key` и
-журнал `data/scserver-ledger.bin` нужно сохранять между перезапусками. При подключении по Wi-Fi
-добавьте в приложении `http://<ip-пк>:8090` (Профиль → Сервер). Для доступа извне настройте firewall
-и используйте HTTPS reverse proxy; не открывайте порт всему интернету без сетевой защиты.
+`SC_BOOTSTRAP` указывает на уже работающий узел stayConnect: Yggdrasil сам находит Ygg-пиры, но для
+синхронизации stayConnect серверу нужен начальный P2P-сосед. После запуска добавьте в приложении адрес
+`http://[YGG_IPV6_ИЗ_ВЫВОДА]:7700` (Профиль → Сервер). Роутер настраивать не нужно: серверный порт
+открыт в Yggdrasil, а локальный HTTP-порт слушает только `127.0.0.1`. Сохраняйте весь каталог `SC_DATA`
+между перезапусками. Подробности, команды и переменные окружения — в [руководстве Linux-сервера](./docs/server-linux.md).
+
+Встроенный Rust MVP поддерживает журнал и P2P-блоки, но не кластер/Raft и аппаратную аттестацию прежнего Go-бэкенда.
 
 Опции запуска: `SC_HOST` (по умолчанию `127.0.0.1`), `SC_PORT` (8090), `SC_DATA` (каталог данных),
 `SC_ADMIN` (необязательный hex-ключ администратора; по умолчанию администратор — сам нотариус).
@@ -332,7 +338,7 @@ SC_HOST=0.0.0.0 SC_PORT=8090 SC_DATA=./data ./stayconnect-scserver-linux-x86_64
 ```bash
 ./gradlew testDebugUnitTest    # тесты Android
 cd core && cargo test          # тесты Rust-ядра и нотариуса
-cd core && cargo build --release --bin scserver
+./scripts/build-server-linux.sh # Linux x86_64 сервер + встроенный tcp_node
 ./scripts/build-core.sh        # пересобрать libsccore.so (Rust-ядро) под Android
 ./scripts/build-ygg.sh         # пересобрать tcp_node под Android из ~/yggdrasil-lite
 ```

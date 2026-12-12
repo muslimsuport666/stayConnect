@@ -1,0 +1,268 @@
+diff --git a/src/bin/tcp_node.rs b/src/bin/tcp_node.rs
+index f15143a..107677d 100644
+--- a/src/bin/tcp_node.rs
++++ b/src/bin/tcp_node.rs
+@@ -234,6 +234,8 @@ struct Args {
+     listen: Option<u16>,
+     /// `--connect LPORT:[ADDR]:PORT`: local listener carried to a remote overlay port.
+     connects: Vec<(u16, Ipv6Addr, u16)>,
++    /// Loopback-only SOCKS5 proxy for outbound IPv6/Ygg connections.
++    socks: Option<SocketAddr>,
+ }
+ 
+ const USAGE: &str = "usage: tcp_node [options]
+@@ -249,6 +251,7 @@ downloads the public peer list and connects.
+   --forward PORT[:LOCAL],.. expose local TCP ports over Yggdrasil
+   --connect LPORT:[ADDR]:PORT
+                             carry 127.0.0.1:LPORT to [ADDR]:PORT over Yggdrasil
++  --socks ADDR:PORT         loopback-only SOCKS5 proxy for Ygg IPv6 destinations
+   --proxy-protocol PORT,..  for these forwarded overlay ports, first send the local program a
+                             PROXY v1 line with the caller's (key-verified) overlay address
+   --open PORT,..             forwarded overlay ports open to every key (public service; the caller's
+@@ -288,7 +291,7 @@ fn parse_connect(spec: &str) -> Result<(u16, Ipv6Addr, u16), String> {
+ }
+ 
+ fn parse_args() -> Args {
+-    let mut a = Args { key: None, connects: Vec::new(), peers: None, allow: Vec::new(), target: 3, send: None, ping: None, html: None, api: None, html_port: HTML_PORT, quality_ms: DEFAULT_RECHECK_MS, forwards: Vec::new(), forwards_udp: Vec::new(), proxy_ports: Vec::new(), open_ports: Vec::new(), max_conns: None, conn_buf_kb: None, send_udp: None, lan_upstream: false, no_public: false, listen: None, lan_target: None };
++    let mut a = Args { key: None, connects: Vec::new(), peers: None, allow: Vec::new(), target: 3, send: None, ping: None, html: None, api: None, html_port: HTML_PORT, quality_ms: DEFAULT_RECHECK_MS, forwards: Vec::new(), forwards_udp: Vec::new(), proxy_ports: Vec::new(), open_ports: Vec::new(), max_conns: None, conn_buf_kb: None, send_udp: None, lan_upstream: false, no_public: false, listen: None, lan_target: None, socks: None };
+     let mut it = std::env::args().skip(1);
+     while let Some(flag) = it.next() {
+         match flag.as_str() {
+@@ -296,6 +299,14 @@ fn parse_args() -> Args {
+                 println!("{USAGE}");
+                 std::process::exit(0);
+             }
++            "--socks" => {
++                let addr: SocketAddr = it.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage());
++                if !addr.ip().is_loopback() || addr.port() == 0 {
++                    eprintln!("--socks must bind to a loopback address and a nonzero port");
++                    std::process::exit(2);
++                }
++                a.socks = Some(addr);
++            }
+             "--key" => a.key = Some(it.next().unwrap_or_else(|| usage())),
+             "--connect" => {
+                 let spec = it.next().unwrap_or_else(|| usage());
+@@ -432,6 +443,69 @@ fn connect_local(port: u16) -> Option<TcpStream> {
+     Some(s)
+ }
+ 
++struct SocksRequest {
++    stream: TcpStream,
++    address: Ipv6Addr,
++    port: u16,
++}
++
++fn socks_reply(code: u8) -> [u8; 22] {
++    let mut reply = [0; 22];
++    reply[0] = 5;
++    reply[1] = code;
++    reply[3] = 4;
++    reply
++}
++
++fn socks_fail(stream: &mut TcpStream, code: u8) {
++    let _ = stream.write_all(&socks_reply(code));
++}
++
++fn socks_handshake(mut stream: TcpStream) -> Result<SocksRequest, String> {
++    stream.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
++    stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
++    let mut greeting = [0; 2];
++    stream.read_exact(&mut greeting).map_err(|e| e.to_string())?;
++    if greeting[0] != 5 || greeting[1] == 0 || greeting[1] > 32 {
++        return Err("invalid SOCKS5 greeting".into());
++    }
++    let mut methods = vec![0; greeting[1] as usize];
++    stream.read_exact(&mut methods).map_err(|e| e.to_string())?;
++    if !methods.contains(&0) {
++        stream.write_all(&[5, 0xff]).map_err(|e| e.to_string())?;
++        return Err("SOCKS5 client does not offer no-authentication".into());
++    }
++    stream.write_all(&[5, 0]).map_err(|e| e.to_string())?;
++
++    let mut request = [0; 4];
++    stream.read_exact(&mut request).map_err(|e| e.to_string())?;
++    if request[0] != 5 || request[2] != 0 {
++        socks_fail(&mut stream, 1);
++        return Err("invalid SOCKS5 request".into());
++    }
++    if request[1] != 1 {
++        socks_fail(&mut stream, 7);
++        return Err("SOCKS5 supports CONNECT only".into());
++    }
++    if request[3] != 4 {
++        socks_fail(&mut stream, 8);
++        return Err("SOCKS5 accepts IPv6 destinations only".into());
++    }
++    let mut address = [0; 16];
++    stream.read_exact(&mut address).map_err(|e| e.to_string())?;
++    let address = Ipv6Addr::from(address);
++    let mut port = [0; 2];
++    stream.read_exact(&mut port).map_err(|e| e.to_string())?;
++    let port = u16::from_be_bytes(port);
++    if address.octets()[0] & 0xfe != 0x02 || port == 0 {
++        socks_fail(&mut stream, 2);
++        return Err("SOCKS5 destination is not a Yggdrasil IPv6 address".into());
++    }
++    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
++    stream.set_write_timeout(None).map_err(|e| e.to_string())?;
++    Ok(SocksRequest { stream, address, port })
++}
++
+ /// An overlay TCP connection bridged to a local socket (both directions, non-blocking).
+ struct Bridge {
+     sock: TcpStream,
+@@ -445,11 +519,12 @@ struct Bridge {
+     /// Local write side shut down after `remote_eof`.
+     shut_wr: bool,
+     label: String,
++    socks_pending: bool,
+ }
+ 
+ impl Bridge {
+     fn new(sock: TcpStream, label: String) -> Self {
+-        Self { sock, to_local: Vec::new(), to_local_off: 0, local_eof: false, remote_eof: false, shut_wr: false, label }
++        Self { sock, to_local: Vec::new(), to_local_off: 0, local_eof: false, remote_eof: false, shut_wr: false, label, socks_pending: false }
+     }
+ }
+ 
+@@ -1119,6 +1194,17 @@ fn main() -> Result<(), Box<dyn Error>> {
+         connect_listeners.push((l, *addr, *port));
+     }
+ 
++    let (socks_tx, socks_rx) = mpsc::channel::<SocksRequest>();
++    let socks_listener = if let Some(addr) = args.socks {
++        let listener = TcpListener::bind(addr)
++            .map_err(|e| format!("--socks: cannot listen on {addr}: {e}"))?;
++        listener.set_nonblocking(true)?;
++        println!("SOCKS5:         listening on {addr} (Ygg IPv6 only)");
++        Some(listener)
++    } else {
++        None
++    };
++
+     let addr = Address(ep.address().0);
+     println!("device address: {}", Ipv6Addr::from(addr.0));
+     println!("public key:     {}", hex(ep.public_key()));
+@@ -1455,6 +1541,37 @@ fn main() -> Result<(), Box<dyn Error>> {
+         }
+ 
+         // TCP over the overlay: --forward (remote clients in) and --connect (local clients out).
++        if let Some(listener) = &socks_listener {
++            while let Ok((stream, _)) = listener.accept() {
++                let tx = socks_tx.clone();
++                std::thread::spawn(move || match socks_handshake(stream) {
++                    Ok(request) => {
++                        let _ = tx.send(request);
++                    }
++                    Err(error) => eprintln!("SOCKS5: {error}"),
++                });
++            }
++        }
++        while let Ok(mut request) = socks_rx.try_recv() {
++            let _ = request.stream.set_nodelay(true);
++            if request.stream.set_nonblocking(true).is_err() {
++                socks_fail(&mut request.stream, 1);
++                continue;
++            }
++            let label = format!("[{}]:{}", request.address, request.port);
++            match ep.tcp_connect(&Address(request.address.octets()), request.port) {
++                Some(id) => {
++                    println!("SOCKS5 tcp {id}: connecting to {label}");
++                    let mut bridge = Bridge::new(request.stream, label);
++                    bridge.socks_pending = true;
++                    bridges.insert(id, bridge);
++                }
++                None => {
++                    socks_fail(&mut request.stream, 1);
++                }
++            }
++        }
++
+         for (l, addr, port) in &connect_listeners {
+             while let Ok((sock, from)) = l.accept() {
+                 let _ = sock.set_nodelay(true);
+@@ -1492,8 +1609,12 @@ fn main() -> Result<(), Box<dyn Error>> {
+                     }
+                 }
+                 TcpEvent::Connected { id } => {
+-                    if let Some(b) = bridges.get(&id) {
++                    if let Some(b) = bridges.get_mut(&id) {
+                         println!("tcp {id}: connected to {}", b.label);
++                        if b.socks_pending {
++                            b.to_local.extend_from_slice(&socks_reply(0));
++                            b.socks_pending = false;
++                        }
+                     }
+                 }
+                 TcpEvent::Readable { .. } => {}
+@@ -1504,6 +1625,11 @@ fn main() -> Result<(), Box<dyn Error>> {
+                 }
+                 TcpEvent::Closed { id, reason } => {
+                     if let Some(mut b) = bridges.remove(&id) {
++                        if b.socks_pending {
++                            let _ = b.sock.set_nonblocking(false);
++                            let _ = b.sock.set_write_timeout(Some(Duration::from_secs(2)));
++                            let _ = b.sock.write_all(&socks_reply(5));
++                        }
+                         // Deliver what is still buffered before closing the local side.
+                         if reason == CloseReason::Normal {
+                             let _ = b.sock.set_nonblocking(false);
+@@ -1803,3 +1929,56 @@ mod proxy_tests {
+         assert_eq!(proxy_v1(src, dst, 40000, 8787), "PROXY TCP6 200:5d4:942c:661:7c2f:6725:af1c:eb0c 201::1 40000 8787\r\n");
+     }
+ }
++
++#[cfg(test)]
++mod socks_tests {
++    use super::*;
++
++    #[test]
++    fn socks5_accepts_ygg_ipv6_connect() {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
++        let address = listener.local_addr().unwrap();
++        let worker = std::thread::spawn(move || {
++            let (stream, _) = listener.accept().unwrap();
++            socks_handshake(stream)
++        });
++
++        let mut client = TcpStream::connect(address).unwrap();
++        client.write_all(&[5, 1, 0]).unwrap();
++        let mut greeting = [0; 2];
++        client.read_exact(&mut greeting).unwrap();
++        assert_eq!(greeting, [5, 0]);
++        let mut request = vec![5, 1, 0, 4];
++        request.extend_from_slice(&"200::1".parse::<Ipv6Addr>().unwrap().octets());
++        request.extend_from_slice(&7700u16.to_be_bytes());
++        client.write_all(&request).unwrap();
++
++        let request = worker.join().unwrap().unwrap();
++        assert_eq!(request.address, "200::1".parse::<Ipv6Addr>().unwrap());
++        assert_eq!(request.port, 7700);
++    }
++
++    #[test]
++    fn socks5_rejects_non_ygg_destinations() {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
++        let address = listener.local_addr().unwrap();
++        let worker = std::thread::spawn(move || {
++            let (stream, _) = listener.accept().unwrap();
++            socks_handshake(stream)
++        });
++
++        let mut client = TcpStream::connect(address).unwrap();
++        client.write_all(&[5, 1, 0]).unwrap();
++        let mut greeting = [0; 2];
++        client.read_exact(&mut greeting).unwrap();
++        let mut request = vec![5, 1, 0, 4];
++        request.extend_from_slice(&"::ffff:192.0.2.1".parse::<Ipv6Addr>().unwrap().octets());
++        request.extend_from_slice(&7700u16.to_be_bytes());
++        client.write_all(&request).unwrap();
++
++        let mut response = [0; 22];
++        client.read_exact(&mut response).unwrap();
++        assert_eq!(response[0..2], [5, 2]);
++        assert!(worker.join().unwrap().is_err());
++    }
++}
