@@ -5,15 +5,10 @@ import com.stayconnect.app.str
 
 import android.content.Context
 import android.provider.Settings.Secure
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import com.google.crypto.tink.subtle.Random
 import com.stayconnect.app.Settings
 import com.stayconnect.app.crypto.Identity
 import com.stayconnect.app.crypto.sha256
-import java.security.KeyPairGenerator
-import java.security.KeyStore
-import java.security.spec.ECGenParameterSpec
 
 data class NotaryInfo(
     val key: ByteArray, val starter: Long, val publishReward: Long, val confirmReward: Long, val maxPrice: Long,
@@ -289,27 +284,18 @@ class NotaryClient(
 
     val registered: Boolean get() = settings.notaryKey != null && "${settings.notaryKey}|${identity().id}" in settings.registeredNotaries
 
-    /**
-     * Регистрация: ключ в защищённом чипе телефона с challenge от нотариуса.
-     * Сертификат Google доказывает, что это настоящий телефон с аппаратным хранилищем ключей
-     * и неизменённое приложение. Привязка к устройству — по ANDROID_ID (переживает переустановку).
-     */
+    /** Регистрация с автоматической привязкой к Android ID; аппаратная аттестация не требуется. */
     suspend fun register() {
         if (registered) return
         info()
         val me = identity()
         val nonce = BinReader(localEngine()?.challenge() ?: anyServer { client.call("POST", "$it/n/v1/challenge") }).bytes(64)
-        val challenge = sha256("SCATT1".toByteArray() + nonce + me.signPub)
-        val attachment = runCatching { attestationChain(challenge) }
-            .getOrNull()
-            ?.let { chain ->
-                BinWriter().uv(chain.size.toLong()).also { w -> chain.forEach { w.bytes(it) } }.toByteArray()
-            }
-            ?: ByteArray(0)
         try {
-            submit(TxType.REGISTER, TxBody.register(me.boxPub, deviceHash(), 1, nonce), attachment)
+            submit(TxType.REGISTER, TxBody.register(me.boxPub, deviceHash(), 0, nonce), ByteArray(0))
         } catch (e: P2pException) {
-            if (e.code == 403 && e.message.orEmpty().startsWith("attestation:")) throw SecurityException(attestationReason(e.message!!))
+            if (e.code == 403 && e.message.orEmpty().startsWith("attestation:")) {
+                throw SecurityException(str(R.string.device_attestation_required))
+            }
             if (e.code != 409) throw e // 409 — уже зарегистрирован
         }
         settings.registeredNotaries = settings.registeredNotaries + "${settings.notaryKey}|${me.id}"
@@ -317,26 +303,10 @@ class NotaryClient(
 
     private fun deviceHash(): ByteArray {
         @Suppress("HardwareIds")
-        val androidId = Secure.getString(context.contentResolver, Secure.ANDROID_ID).orEmpty()
+        val androidId = Secure.getString(context.contentResolver, Secure.ANDROID_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?: throw SecurityException(str(R.string.android_id_unavailable))
         return sha256("stayconnect-device:$androidId".toByteArray())
-    }
-
-    private fun attestationChain(challenge: ByteArray): List<ByteArray> {
-        val alias = "stayconnect_attest"
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        ks.deleteEntry(alias)
-        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-        kpg.initialize(
-            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256)
-                .setAttestationChallenge(challenge)
-                .build()
-        )
-        kpg.generateKeyPair()
-        val chain = ks.getCertificateChain(alias)?.map { it.encoded } ?: throw SecurityException(str(R.string.s_88d52403))
-        ks.deleteEntry(alias)
-        return chain
     }
 
     /** Догружает журнал, проверяя подпись нотариуса и цепочку хешей. */
@@ -368,21 +338,5 @@ class NotaryClient(
     }
 
     fun newNonce(): ByteArray = Random.randBytes(16)
-}
-
-/** Понятная причина отказа проверки устройства (тексты сервера — server/attest.go). */
-fun attestationReason(msg: String): String {
-    val m = msg.removePrefix("attestation:").trim()
-    val why = when {
-        "unlocked" in m -> str(R.string.s_6215f3c6)
-        "verified boot" in m -> str(R.string.s_32ae4167)
-        "not hardware-backed" in m -> str(R.string.s_9d86fa32)
-        "not rooted in Google" in m -> str(R.string.s_649a8276)
-        "revoked" in m -> str(R.string.s_59f45537)
-        "wrong application" in m || "release key" in m -> str(R.string.s_8525a496)
-        "challenge" in m -> str(R.string.s_f9448252)
-        else -> m
-    }
-    return str(R.string.s_03323adc, why)
 }
 

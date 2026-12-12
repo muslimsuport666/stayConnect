@@ -75,14 +75,14 @@ func main() {
 		log.Fatal(err)
 	}
 	att.RequireLockedBoot = os.Getenv("SC_REQUIRE_LOCKED_BOOT") == "1"
-	attestation := env("SC_ATTESTATION", "required") != "off"
+	attestation := env("SC_ATTESTATION", "off") != "off"
 	if attestation {
 		go att.RefreshRevocations(context.Background())
 		if att.CertDigest == nil {
 			log.Print("SC_APP_CERT_SHA256 не задан — подпись приложения при аттестации не проверяется")
 		}
 	} else {
-		log.Print("SC_ATTESTATION=off — устройства НЕ проверяются (только для разработки)")
+		log.Print("SC_ATTESTATION=off — регистрация привязана к ANDROID_ID без аппаратной аттестации")
 	}
 	notary, err := NewNotary(st.db, notaryID, NotaryConfig{
 		Starter:          uint32(envInt("SC_STARTER", 10)),

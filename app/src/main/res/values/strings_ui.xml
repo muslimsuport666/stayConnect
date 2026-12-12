@@ -295,7 +295,7 @@
     <string name="s_71044f20">%1$s\nkey %2$s</string>
     <string name="s_7203f7a4">Status</string>
     <string name="s_72275dac">Device</string>
-    <string name="s_72986e48">To publish, verify and buy records, confirm your device: the phone will create a key in its secure chip,\u0020</string>
+    <string name="s_72986e48">To publish, verify and buy records, confirm your device. It will be associated with this Android installation,\u0020</string>
     <string name="s_730b739d">Yggdrasil address: %1$s</string>
     <string name="s_736a357e">instead of the broken one (immediately if the record is already withdrawn, otherwise once another participant confirms it).</string>
     <string name="s_7411249f">notary key changed — disabled</string>
@@ -591,7 +591,7 @@
     <string name="s_df14b152">Upload to WiGLE?</string>
     <string name="s_df225dd6">Make administrator?</string>
     <string name="s_e07bb203">Share photos for the router library</string>
-    <string name="s_e07da849">Google will confirm this is a genuine device with an unmodified app. One device — one participant.</string>
+    <string name="s_e07da849">No hardware attestation is needed. The server uses the Android ID to limit one active participant per device.</string>
     <string name="s_e093c1e6">Owner</string>
     <string name="s_e22c5ff7">No Wi-Fi data found in the photo</string>
     <string name="s_e2d50b77">\u0020and check that location is turned on.</string>
@@ -721,6 +721,8 @@
     <string name="p2p_node_status">Yggdrasil: %1$s · peers: %2$d · StayConnect nodes: %3$d</string>
     <string name="p2p_node_starting">Starting node and syncing…</string>
     <string name="p2p_node_off">Node is off</string>
+    <string name="device_attestation_required">This server still requires strict device attestation. Update/restart it with SC_ATTESTATION=off.</string>
+    <string name="android_id_unavailable">Android could not provide a device ID, so device confirmation cannot continue.</string>
     <string name="elect_me">this phone</string>
     <string name="elect_none">not elected yet</string>
     <string name="csv_import">Import from CSV</string>

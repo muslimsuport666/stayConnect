@@ -295,7 +295,7 @@
     <string name="s_71044f20">%1$s\nключ %2$s</string>
     <string name="s_7203f7a4">Статус</string>
     <string name="s_72275dac">Устройство</string>
-    <string name="s_72986e48">Чтобы публиковать, проверять и покупать записи, подтвердите устройство: телефон создаст ключ в защищённом чипе,\u0020</string>
+    <string name="s_72986e48">Чтобы публиковать, проверять и покупать записи, подтвердите устройство. Оно будет привязано к этой установке Android,\u0020</string>
     <string name="s_730b739d">Адрес Yggdrasil: %1$s</string>
     <string name="s_736a357e">вместо нерабочей (сразу, если запись уже снята, иначе — когда его подтвердит другой участник).</string>
     <string name="s_7411249f">ключ нотариуса изменился — отключён</string>
@@ -591,7 +591,7 @@
     <string name="s_df14b152">Загрузить в WiGLE?</string>
     <string name="s_df225dd6">Назначить администратором?</string>
     <string name="s_e07bb203">Делиться снимками для библиотеки роутеров</string>
-    <string name="s_e07da849">Google подтвердит, что это настоящее устройство с неизменённым приложением. Одно устройство — один участник.</string>
+    <string name="s_e07da849">Аппаратная аттестация не нужна. Сервер использует Android ID, чтобы ограничить одного активного участника на устройство.</string>
     <string name="s_e093c1e6">Владелец</string>
     <string name="s_e22c5ff7">На фото не найдено данных Wi-Fi</string>
     <string name="s_e2d50b77">\u0020и проверьте, что включена геолокация.</string>
@@ -721,6 +721,8 @@
     <string name="p2p_node_status">Yggdrasil: %1$s · пиров: %2$d · узлов stayConnect: %3$d</string>
     <string name="p2p_node_starting">Запускаю ноду и синхронизирую данные…</string>
     <string name="p2p_node_off">Нода выключена</string>
+    <string name="device_attestation_required">Этот сервер всё ещё требует строгую аттестацию. Обновите или перезапустите его с SC_ATTESTATION=off.</string>
+    <string name="android_id_unavailable">Android не предоставил идентификатор устройства, поэтому подтверждение продолжить нельзя.</string>
     <string name="elect_me">этот телефон</string>
     <string name="elect_none">ещё не выбран</string>
     <string name="csv_import">Импорт из CSV</string>
