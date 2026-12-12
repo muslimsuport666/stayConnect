@@ -9,7 +9,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Map
@@ -21,11 +23,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -39,6 +46,7 @@ import com.stayconnect.app.ui.BulkPublishScreen
 import com.stayconnect.app.ui.TopStatus
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import com.stayconnect.app.ui.AccessScreen
@@ -92,6 +100,25 @@ private val tabs get() = listOf(
 private fun AppRoot(shared: Intent?, onSharedHandled: () -> Unit) {
     val nav = rememberNavController()
     val vm: MainViewModel = viewModel()
+    val servers by vm.serverList.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    val activeServers = servers.filter { it.enabled && it.notaryKey == vm.activeNotary }
+    val hasActiveServer = activeServers.any { it.online }
+    var previousConnection by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(hasActiveServer, activeServers.isNotEmpty()) {
+        if (activeServers.isEmpty()) {
+            previousConnection = null
+        } else {
+            previousConnection?.let { wasConnected ->
+                if (wasConnected != hasActiveServer) {
+                    snackbar.showSnackbar(
+                        str(if (hasActiveServer) R.string.server_connection_restored else R.string.server_connection_lost),
+                    )
+                }
+            }
+            previousConnection = hasActiveServer
+        }
+    }
     LaunchedEffect(shared) {
         val i = shared ?: return@LaunchedEffect
         onSharedHandled()
@@ -167,7 +194,8 @@ private fun AppRoot(shared: Intent?, onSharedHandled: () -> Unit) {
             val target = if (vm.simpleMode) "simple" else "list"
             if (nav.currentDestination?.route != target) nav.navigate(target) { popUpTo(0); launchSingleTop = true }
         }
-        NavHost(nav, startDestination = if (vm.simpleMode) "simple" else "list", modifier = Modifier.padding(padding).consumeWindowInsets(padding)) {
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+        NavHost(nav, startDestination = if (vm.simpleMode) "simple" else "list", modifier = Modifier.fillMaxSize()) {
             composable("simple") {
                 com.stayconnect.app.ui.SimpleScreen(
                     vm,
@@ -250,6 +278,11 @@ private fun AppRoot(shared: Intent?, onSharedHandled: () -> Unit) {
                     },
                 )
             }
+        }
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 8.dp),
+            )
         }
     }
 }

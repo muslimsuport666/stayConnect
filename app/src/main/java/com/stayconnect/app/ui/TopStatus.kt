@@ -52,9 +52,21 @@ fun TopStatus(vm: MainViewModel, onClick: () -> Unit) {
                 ledger != null -> str(R.string.s_6876ddf9)
                 else -> str(R.string.s_0ccd1a96)
             }
-            Text(balance, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(
+                balance,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Icon(Icons.Default.Wifi, null, Modifier.size(16.dp))
-            Text(str(R.string.db_count, catalog.size), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(
+                str(R.string.db_count, catalog.size),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Row(
                 Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
@@ -72,6 +84,8 @@ fun TopStatus(vm: MainViewModel, onClick: () -> Unit) {
                     Text(
                         if (online > 0) str(R.string.s_5b701c03, online) else str(R.string.s_8a68caff),
                         style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     if (online > 0) Icon(Icons.Default.CloudDone, null, Modifier.size(16.dp))
                 }

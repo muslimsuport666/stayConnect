@@ -723,6 +723,8 @@
     <string name="p2p_node_off">Node is off</string>
     <string name="device_attestation_required">This server still requires strict device attestation. Update/restart it with SC_ATTESTATION=off.</string>
     <string name="android_id_unavailable">Android could not provide a device ID, so device confirmation cannot continue.</string>
+    <string name="server_connection_lost">Connection to the active server was lost.</string>
+    <string name="server_connection_restored">Connection to the active server is back.</string>
     <string name="elect_me">this phone</string>
     <string name="elect_none">not elected yet</string>
     <string name="csv_import">Import from CSV</string>
