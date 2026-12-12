@@ -96,9 +96,14 @@ object YggNode {
         }
     }
 
-    suspend fun setPersistent(context: Context, on: Boolean) {
+    suspend fun setPersistent(context: Context, on: Boolean): Boolean {
         persistent = on
-        if (on) acquire(context).also { release() } else lock.withLock { if (users == 0) stopLocked() }
+        return if (on) {
+            acquire(context).also { release() }
+        } else {
+            lock.withLock { if (users == 0) stopLocked() }
+            true
+        }
     }
 
     private suspend fun start(context: Context) = withContext(Dispatchers.IO) {

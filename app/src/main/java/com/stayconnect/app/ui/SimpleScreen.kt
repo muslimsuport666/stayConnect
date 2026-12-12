@@ -91,6 +91,7 @@ fun SimpleScreen(
     var addMenu by remember { mutableStateOf(false) }
     var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
     var name by rememberSaveable { mutableStateOf(Graph.settings.displayName) }
+    var persistentNode by remember { mutableStateOf(Graph.settings.nodePersistent) }
 
     val afterPhoto: (List<Long>) -> Unit = { ids -> if (ids.size == 1) onOpenNetwork(ids.first()) }
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { if (vm.handleScanned(it)) onImported() } }
@@ -189,6 +190,12 @@ fun SimpleScreen(
                         Text(str(R.string.s_1644ef3a), style = MaterialTheme.typography.bodySmall)
                         Button(onClick = vm::registerDevice) { Text(str(R.string.s_2f5c549a)) }
                     }
+                    P2PNodeOption(
+                        vm,
+                        persistentNode,
+                        onEnabledChange = { persistentNode = it },
+                        required = Graph.settings.notaryEnabled,
+                    )
                 }
             }
 

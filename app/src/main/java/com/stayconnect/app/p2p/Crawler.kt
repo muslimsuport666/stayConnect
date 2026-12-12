@@ -65,7 +65,9 @@ class Crawler(
 
     private suspend fun crawlLocked(): Result {
         val started = System.currentTimeMillis()
-        val me = NodeRecord.build(identity(), yggBytes(YggNode.address!!), YggNode.STORE_PORT, YggNode.persistent)
+        val me = NodeRecord.build(
+            identity(), yggBytes(YggNode.address!!), YggNode.STORE_PORT, YggNode.persistent, YggNode.notary,
+        )
         val newRecords = AtomicInteger(0)
         val reservedRecords = AtomicInteger(0)
         val blockGate = Semaphore(MAX_BLOCK_DOWNLOADS)

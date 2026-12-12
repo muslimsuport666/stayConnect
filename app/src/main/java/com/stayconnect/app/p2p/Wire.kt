@@ -145,6 +145,7 @@ class RecordBlock(
 /** Объявление узла (SCN1). */
 class NodeRecord(val sign: ByteArray, val box: ByteArray, val ygg: ByteArray, val port: Int, val flags: Int, val ts: Long, val raw: ByteArray) {
     val persistent get() = flags and 1 != 0
+    val notary get() = flags and 2 != 0
 
     companion object {
         private const val MAX_AGE = 7L * 24 * 3600 * 1000

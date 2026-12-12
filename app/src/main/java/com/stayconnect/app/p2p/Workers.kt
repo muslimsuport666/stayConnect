@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -29,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
@@ -91,7 +93,19 @@ class NodeService : Service() {
         val n = notification(str(R.string.s_be87c312))
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, n)
-        scope.launch(Dispatchers.IO) { YggNode.setPersistent(this@NodeService, true) }
+        scope.launch(Dispatchers.IO) {
+            while (Graph.settings.nodePersistent || Graph.settings.notaryEnabled) {
+                val ready = runCatching { YggNode.setPersistent(this@NodeService, true) }
+                    .onFailure { Log.e("NodeService", "node startup failed", it) }
+                    .getOrDefault(false)
+                if (ready) {
+                    runCatching { Graph.crawler.crawl() }
+                        .onFailure { Log.e("NodeService", "initial node sync failed", it) }
+                    break
+                }
+                delay(30_000)
+            }
+        }
         scope.launch {
             YggNode.status.collectLatest { s ->
                 val text = when {
@@ -104,6 +118,8 @@ class NodeService : Service() {
         }
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
     private fun notification(text: String): Notification = NotificationCompat.Builder(this, CHANNEL)
         .setSmallIcon(R.drawable.ic_stat_wifi)
         .setContentTitle(str(R.string.s_25ffe816))
@@ -113,8 +129,17 @@ class NodeService : Service() {
         .build()
 
     override fun onDestroy() {
-        scope.launch(Dispatchers.IO) { YggNode.setPersistent(this@NodeService, false) }
         scope.cancel()
+        if (!Graph.settings.nodePersistent && !Graph.settings.notaryEnabled) {
+            val cleanupJob = SupervisorJob()
+            CoroutineScope(cleanupJob + Dispatchers.IO).launch {
+                try {
+                    YggNode.setPersistent(this@NodeService, false)
+                } finally {
+                    cleanupJob.cancel()
+                }
+            }
+        }
         super.onDestroy()
     }
 
@@ -125,7 +150,8 @@ class NodeService : Service() {
         fun setEnabled(context: Context, on: Boolean) {
             Graph.settings.nodePersistent = on
             val intent = Intent(context, NodeService::class.java)
-            if (on) context.startForegroundService(intent) else context.stopService(intent)
+            if (on || Graph.settings.notaryEnabled) context.startForegroundService(intent)
+            else context.stopService(intent)
         }
     }
 }

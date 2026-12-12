@@ -716,6 +716,11 @@
     <string name="notary_stopped">Телефон вышел из выборов нотариуса</string>
     <string name="notary_not_ready">У узла ещё нет адреса оверлея — попробуйте ещё раз</string>
     <string name="elect_status">Выборы: срок %1$s · нотариус: %2$s · живых узлов: %3$s</string>
+    <string name="p2p_node_title">Полная P2P-нода</string>
+    <string name="p2p_node_description">Постоянно хранит и раздаёт данные сети. Расходует батарею и трафик; для синхронизации нужен доступный узел сети.</string>
+    <string name="p2p_node_status">Yggdrasil: %1$s · пиров: %2$d · узлов stayConnect: %3$d</string>
+    <string name="p2p_node_starting">Запускаю ноду и синхронизирую данные…</string>
+    <string name="p2p_node_off">Нода выключена</string>
     <string name="elect_me">этот телефон</string>
     <string name="elect_none">ещё не выбран</string>
     <string name="csv_import">Импорт из CSV</string>

@@ -50,6 +50,18 @@ class P2pTest {
         assertTrue(runCatching { RecordBlock.parse(tampered) }.isFailure)
     }
 
+    @Test
+    fun persistentNotaryNodeIsAdvertisedWithBothFlags() {
+        val node = NodeRecord.build(identity(), yggBytes("202:1:2::3"), 7700, persistent = true, notary = true)
+
+        assertTrue(node.persistent)
+        assertTrue(node.notary)
+
+        val parsed = NodeRecord.parse(node.raw)
+        assertTrue(parsed.persistent)
+        assertTrue(parsed.notary)
+    }
+
     /** Векторы для server/p2p_interop_test.go и проверка векторов, которые пишет Go. */
     @Test
     fun interopWithGo() {

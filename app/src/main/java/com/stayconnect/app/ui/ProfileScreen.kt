@@ -294,10 +294,9 @@ fun ProfileScreen(vm: MainViewModel, onAdmin: () -> Unit = {}, onLogs: () -> Uni
 @Composable
 private fun WalletAndNode(vm: MainViewModel) {
     val ledger by vm.ledger.collectAsStateWithLifecycle()
-    val node by vm.nodeStatus.collectAsStateWithLifecycle()
-    val alive by vm.alivePeers.collectAsStateWithLifecycle()
-    var persistent by remember { mutableStateOf(Graph.settings.nodePersistent) }
     val me = vm.meHex
+    var persistent by remember { mutableStateOf(Graph.settings.nodePersistent) }
+    var notary by remember { mutableStateOf(Graph.settings.notaryEnabled) }
 
     SectionTitle(str(R.string.s_21ba111c))
     if (!vm.deviceRegistered) {
@@ -332,28 +331,12 @@ private fun WalletAndNode(vm: MainViewModel) {
 
     HorizontalDivider()
     SectionTitle(str(R.string.s_c8d025f9))
-    Text(
-        buildString {
-            append(node.address?.let { str(R.string.s_730b739d, it) } ?: node.error ?: str(R.string.s_65dc49b2))
-            append(str(R.string.s_94cef180, alive))
-            node.transit?.let {
-                append(if (it) str(R.string.node_transit_on) else str(R.string.node_transit_off))
-            }
-            Graph.settings.lastCrawlSummary?.let { append(str(R.string.s_4227492e, it)) }
-        },
-        style = MaterialTheme.typography.bodySmall,
+    P2PNodeOption(
+        vm,
+        persistent,
+        onEnabledChange = { persistent = it },
+        required = notary,
     )
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(str(R.string.s_cdd33f68))
-            Text(
-                str(R.string.s_da8c0246),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = persistent, onCheckedChange = { persistent = it; vm.setNodePersistent(it) })
-    }
-    var notary by remember { mutableStateOf(Graph.settings.notaryEnabled) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(str(R.string.notary_title))
@@ -362,7 +345,17 @@ private fun WalletAndNode(vm: MainViewModel) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = notary, onCheckedChange = { notary = it; if (it) persistent = true; vm.setNotary(it) })
+        Switch(
+            checked = notary,
+            onCheckedChange = {
+                notary = it
+                if (it) {
+                    persistent = true
+                    vm.setNodePersistent(true)
+                }
+                vm.setNotary(it)
+            },
+        )
     }
     val elect by vm.election.collectAsStateWithLifecycle()
     if (notary) {
@@ -377,7 +370,7 @@ private fun WalletAndNode(vm: MainViewModel) {
             color = if (elect.iAm) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    OcrServeSection(persistent)
+    OcrServeSection(persistent || notary)
     OutlinedButton(onClick = vm::crawlNow) { Text(str(R.string.s_a3382941)) }
 }
 

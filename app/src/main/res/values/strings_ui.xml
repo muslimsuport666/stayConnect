@@ -716,6 +716,11 @@
     <string name="notary_stopped">Left the notary elections</string>
     <string name="notary_not_ready">The node has no overlay address yet — try again</string>
     <string name="elect_status">Election: term %1$s · notary: %2$s · live nodes: %3$s</string>
+    <string name="p2p_node_title">Full P2P node</string>
+    <string name="p2p_node_description">Keep and serve network data in the background. Uses battery and data; sync needs a reachable network peer.</string>
+    <string name="p2p_node_status">Yggdrasil: %1$s · peers: %2$d · StayConnect nodes: %3$d</string>
+    <string name="p2p_node_starting">Starting node and syncing…</string>
+    <string name="p2p_node_off">Node is off</string>
     <string name="elect_me">this phone</string>
     <string name="elect_none">not elected yet</string>
     <string name="csv_import">Import from CSV</string>
