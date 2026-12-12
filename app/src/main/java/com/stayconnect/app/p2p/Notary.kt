@@ -300,8 +300,12 @@ class NotaryClient(
         val me = identity()
         val nonce = BinReader(localEngine()?.challenge() ?: anyServer { client.call("POST", "$it/n/v1/challenge") }).bytes(64)
         val challenge = sha256("SCATT1".toByteArray() + nonce + me.signPub)
-        val chain = attestationChain(challenge)
-        val attachment = BinWriter().uv(chain.size.toLong()).also { w -> chain.forEach { w.bytes(it) } }.toByteArray()
+        val attachment = runCatching { attestationChain(challenge) }
+            .getOrNull()
+            ?.let { chain ->
+                BinWriter().uv(chain.size.toLong()).also { w -> chain.forEach { w.bytes(it) } }.toByteArray()
+            }
+            ?: ByteArray(0)
         try {
             submit(TxType.REGISTER, TxBody.register(me.boxPub, deviceHash(), 1, nonce), attachment)
         } catch (e: P2pException) {

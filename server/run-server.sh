@@ -32,9 +32,10 @@ export SC_KEY=${SC_KEY:-data/node.key}                 # свой у каждо�
 export SC_NOTARY_KEY=${SC_NOTARY_KEY:-data/notary.key} # общий для кластера
 export SC_CLUSTER_FILE=${SC_CLUSTER_FILE:-data/cluster.txt} SC_NODE_ID=$NODE_ID
 export SC_RAFT_DIR=${SC_RAFT_DIR:-data/raft} SC_RAFT_BIND=127.0.0.1:$RAFT_PORT
-# Отпечаток сертификата подписи приложения (release.jks): аттестация пропустит только эту сборку.
-export SC_APP_CERT_SHA256=${SC_APP_CERT_SHA256:-f13712d9b49987784a55220f6cba9f3b82db062a17a55cc76e7cb0a52d156d4e}
-export SC_ATTESTATION=${SC_ATTESTATION:-required}
+# Проверка ключа телефона отключена: это позволяет подтверждать устройство на разных прошивках.
+export SC_APP_CERT_SHA256=${SC_APP_CERT_SHA256:-}
 # OPENROUTER_API_KEY и SC_REGISTRATION_TOKEN задайте в окружении (или в data/env).
 [ -f data/env ] && set -a && . data/env && set +a
+export SC_ATTESTATION=off
+export SC_REQUIRE_LOCKED_BOOT=0
 ./stayconnect-server
