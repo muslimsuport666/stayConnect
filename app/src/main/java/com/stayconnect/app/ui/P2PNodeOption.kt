@@ -50,17 +50,19 @@ fun P2PNodeOption(
                 },
             )
         }
+        val error = node.error
+        val address = node.address
         val status = when {
-            node.error != null -> node.error
-            node.address != null && (enabled || required) ->
-                str(R.string.p2p_node_status, node.address, node.peersUp, alive)
+            error != null -> error
+            address != null && (enabled || required) ->
+                str(R.string.p2p_node_status, address, node.peersUp, alive)
             enabled -> str(R.string.p2p_node_starting)
             else -> str(R.string.p2p_node_off)
         }
         Text(
             status,
             style = MaterialTheme.typography.bodySmall,
-            color = if (node.error != null) MaterialTheme.colorScheme.error else Color.Unspecified,
+            color = if (error != null) MaterialTheme.colorScheme.error else Color.Unspecified,
         )
         if (enabled || required) {
             node.transit?.let {
