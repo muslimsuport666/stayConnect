@@ -40,6 +40,7 @@ struct YggNodeRuntime {
     address: Ipv6Addr,
     socks: Option<SocketAddr>,
     connected_peers: Arc<AtomicUsize>,
+    best_peer_rtt_ms: Arc<AtomicUsize>,
 }
 
 impl Drop for YggNodeRuntime {
@@ -162,7 +163,9 @@ fn start_ygg_node(
         .ok_or("tcp_node stderr was not captured")?;
     let (address_tx, address_rx) = mpsc::channel();
     let connected_peers = Arc::new(AtomicUsize::new(0));
+    let best_peer_rtt_ms = Arc::new(AtomicUsize::new(0));
     let peer_count = Arc::clone(&connected_peers);
+    let best_rtt = Arc::clone(&best_peer_rtt_ms);
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             match line {
@@ -179,6 +182,19 @@ fn start_ygg_node(
                         .and_then(|value| value.parse::<usize>().ok())
                     {
                         peer_count.store(count, Ordering::Relaxed);
+                        best_rtt.store(0, Ordering::Relaxed);
+                    }
+                    if line.trim_start().starts_with("out ") {
+                        if let Some(rtt) = line
+                            .split_once("rtt=")
+                            .and_then(|(_, value)| value.split_whitespace().next())
+                            .and_then(|value| value.parse::<usize>().ok())
+                        {
+                            let current = best_rtt.load(Ordering::Relaxed);
+                            if current == 0 || rtt < current {
+                                best_rtt.store(rtt, Ordering::Relaxed);
+                            }
+                        }
                     }
                     log_line(format!("[tcp_node] {line}"));
                 }
@@ -218,6 +234,7 @@ fn start_ygg_node(
         address,
         socks,
         connected_peers,
+        best_peer_rtt_ms,
     }))
 }
 
@@ -292,7 +309,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = TcpListener::bind((host.as_str(), port))?;
     listener.set_nonblocking(true)?;
-    start_crawler(store, socks);
+    start_crawler(
+        store,
+        socks,
+        ygg_node.as_ref().map(|node| Arc::clone(&node.connected_peers)),
+        ygg_node.as_ref().map(|node| Arc::clone(&node.best_peer_rtt_ms)),
+    );
     let (stop_tx, stop_rx) = mpsc::channel();
     start_console(
         store,
@@ -569,7 +591,12 @@ fn start_console(
     });
 }
 
-fn start_crawler(store: &'static Mutex<Store>, socks: Option<SocketAddr>) {
+fn start_crawler(
+    store: &'static Mutex<Store>,
+    socks: Option<SocketAddr>,
+    ygg_peers: Option<Arc<AtomicUsize>>,
+    ygg_best_rtt_ms: Option<Arc<AtomicUsize>>,
+) {
     let interval = std::env::var("SC_SYNC_INTERVAL_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -586,7 +613,13 @@ fn start_crawler(store: &'static Mutex<Store>, socks: Option<SocketAddr>) {
         log_line("P2P: SC_BOOTSTRAP is empty; initial stayConnect peer discovery needs a bootstrap URL");
     }
     std::thread::spawn(move || loop {
-        sync_once(store, socks, &bootstrap);
+        sync_once(
+            store,
+            socks,
+            &bootstrap,
+            ygg_peers.as_deref(),
+            ygg_best_rtt_ms.as_deref(),
+        );
         std::thread::sleep(std::time::Duration::from_secs(interval));
     });
 }
@@ -595,6 +628,8 @@ fn sync_once(
     store: &'static Mutex<Store>,
     socks: Option<std::net::SocketAddr>,
     bootstrap: &[String],
+    ygg_peers: Option<&AtomicUsize>,
+    ygg_best_rtt_ms: Option<&AtomicUsize>,
 ) {
     let (mut peers, self_record) = {
         let s = store.lock().unwrap();
@@ -603,10 +638,36 @@ fn sync_once(
     peers.extend(bootstrap.iter().cloned());
     peers.sort();
     peers.dedup();
-    for base in peers {
-        if let Err(e) = sync_peer(store, &base, self_record.as_deref(), socks) {
-            log_line(format!("P2P sync {base}: {e}"));
-        }
+    let mut offset = 0;
+    while offset < peers.len() {
+        let ygg_count = ygg_peers.map_or(0, |count| count.load(Ordering::Relaxed));
+        let ygg_rtt = ygg_best_rtt_ms
+            .map(|value| value.load(Ordering::Relaxed))
+            .filter(|value| *value > 0);
+        let end = (offset + sync_concurrency(ygg_count, ygg_rtt)).min(peers.len());
+        let batch = &peers[offset..end];
+        std::thread::scope(|scope| {
+            for base in batch {
+                let base = base.clone();
+                let self_record = self_record.as_deref();
+                scope.spawn(move || {
+                    if let Err(e) = sync_peer(store, &base, self_record, socks) {
+                        log_line(format!("P2P sync {base}: {e}"));
+                    }
+                });
+            }
+        });
+        offset = end;
+    }
+}
+
+fn sync_concurrency(peers_up: usize, best_peer_rtt_ms: Option<usize>) -> usize {
+    match (peers_up, best_peer_rtt_ms) {
+        (0..=1, _) => 1,
+        (_, Some(rtt)) if rtt > 250 => 1,
+        (2, _) | (_, None) => 2,
+        (_, Some(rtt)) if rtt > 150 => 2,
+        _ => 4,
     }
 }
 
@@ -617,10 +678,12 @@ fn sync_peer(
     socks: Option<std::net::SocketAddr>,
 ) -> Result<(), String> {
     if let Some(record) = self_record {
-        p2p_request(base, "POST", "/p2p/v1/announce", record, socks)?;
+        p2p_request(base, "POST", "/p2p/v1/announce", record, socks)
+            .map_err(|error| format!("announce: {error}"))?;
     }
 
-    let peers = p2p_request(base, "GET", "/p2p/v1/peers", &[], socks)?;
+    let peers = p2p_request(base, "GET", "/p2p/v1/peers", &[], socks)
+        .map_err(|error| format!("peers: {error}"))?;
     let mut r = Reader::new(&peers);
     let n = r.uv().map_err(|e| e.0)?;
     if n > 1000 {
@@ -635,8 +698,8 @@ fn sync_peer(
     }
     r.done().map_err(|e| e.0)?;
 
-    sync_pull(store, base, socks)?;
-    sync_push(store, base, socks)?;
+    sync_pull(store, base, socks).map_err(|error| format!("pull: {error}"))?;
+    sync_push(store, base, socks).map_err(|error| format!("push: {error}"))?;
     Ok(())
 }
 
@@ -654,7 +717,12 @@ fn sync_pull(
             "/p2p/v1/index?since={}&offset={}",
             cursor.since, cursor.offset
         );
-        let raw = p2p_request(base, "GET", &path, &[], socks)?;
+        let raw = p2p_request(base, "GET", &path, &[], socks).map_err(|error| {
+            format!(
+                "index since={} offset={}: {error}",
+                cursor.since, cursor.offset
+            )
+        })?;
         let mut r = Reader::new(&raw);
         let n = r.uv().map_err(|e| e.0)? as usize;
         if n > MAX_PAGE {
@@ -705,7 +773,8 @@ fn sync_pull(
                 return Ok(());
             }
             let block_path = format!("/p2p/v1/block/{}", to_hex(cid));
-            let block = p2p_request(base, "GET", &block_path, &[], socks)?;
+            let block = p2p_request(base, "GET", &block_path, &[], socks)
+                .map_err(|error| format!("download block {}: {error}", to_hex(cid)))?;
             let result = store.lock().unwrap().p2p.store_block(&block);
             if let Err(e) = result {
                 store
@@ -783,7 +852,7 @@ fn sync_push(
                     SyncCursor { since: cursor.since, offset: cursor.offset + sent },
                 )
                 .map_err(|save| save.to_string())?;
-            return Err(e);
+            return Err(format!("upload block {}: {e}", to_hex(&item.cid)));
         }
         sent += 1;
     }
@@ -813,4 +882,17 @@ fn p2p_request(
         return Err(format!("HTTP {}", response.status));
     }
     Ok(response.body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sync_concurrency;
+
+    #[test]
+    fn ygg_health_limits_sync_concurrency() {
+        assert_eq!(sync_concurrency(0, None), 1);
+        assert_eq!(sync_concurrency(4, Some(300)), 1);
+        assert_eq!(sync_concurrency(2, Some(50)), 2);
+        assert_eq!(sync_concurrency(4, Some(80)), 4);
+    }
 }

@@ -42,6 +42,7 @@ object YggNode {
         val running: Boolean = false,
         val address: String? = null,
         val peersUp: Int = 0,
+        val bestPeerRttMs: Int? = null,
         val error: String? = null,
         val transit: Boolean? = null,
     )
@@ -127,6 +128,7 @@ object YggNode {
     }
 
     private val peersLine = Regex("""^peers: (\d+)\s+sockets:""")
+    private val peerRttLine = Regex("""\brtt=(\d+)\s+ms\b""")
 
     private fun readOutput(p: Process) {
         // При остановке узла поток вывода закрывается и чтение бросает IOException — это штатно,
@@ -164,7 +166,18 @@ object YggNode {
                 )
             }
             // Периодическая сводка tcp_node: «peers: N  sockets: M  candidates: K».
-            peersLine.find(line)?.let { _status.value = _status.value.copy(peersUp = it.groupValues[1].toInt()) }
+            peersLine.find(line)?.let {
+                _status.value = _status.value.copy(
+                    peersUp = it.groupValues[1].toInt(),
+                    bestPeerRttMs = null,
+                )
+            }
+            if (line.trimStart().startsWith("out ")) {
+                peerRttLine.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { rtt ->
+                    val best = _status.value.bestPeerRttMs
+                    _status.value = _status.value.copy(bestPeerRttMs = best?.coerceAtMost(rtt) ?: rtt)
+                }
+            }
         }
     }
 

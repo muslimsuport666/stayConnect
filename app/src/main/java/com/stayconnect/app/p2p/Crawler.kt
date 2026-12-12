@@ -83,10 +83,15 @@ class Crawler(
         for (s in servers) {
             if (visit(s, null, me, newRecords, reservedRecords, blockGate)) reachable.incrementAndGet()
         }
-        dao.peers().sortedWith(compareByDescending<PeerEntity> { it.persistent }.thenByDescending { it.lastOk }).forEach(queue::addLast)
+        dao.peers()
+            .filter { shouldAttempt(it, started) }
+            .sortedWith(compareByDescending<PeerEntity> { it.persistent }.thenBy { it.failures }.thenByDescending { it.lastOk })
+            .forEach(queue::addLast)
 
         while (queue.isNotEmpty() && visited.size < MAX_PEERS && System.currentTimeMillis() - started < MAX_TIME) {
-            val batch = generateSequence { queue.removeFirstOrNull() }.filter { visited.add(it.signKey) }.take(PARALLEL).toList()
+            val ygg = YggNode.status.value
+            val parallelism = crawlConcurrency(ygg.peersUp, ygg.bestPeerRttMs)
+            val batch = generateSequence { queue.removeFirstOrNull() }.filter { visited.add(it.signKey) }.take(parallelism).toList()
             if (batch.isEmpty()) break
             coroutineScope {
                 batch.map { p ->
@@ -98,7 +103,10 @@ class Crawler(
             }
             DbProgress.step(KEY, visited.size, MAX_PEERS, str(R.string.dbstate_task_crawl_nodes, visited.size))
             // Новые узлы, о которых узнали от соседей, тоже обходим.
-            dao.peers().filter { it.signKey !in visited && queue.none { q -> q.signKey == it.signKey } && it.lastTry < started }
+            dao.peers().filter {
+                it.signKey !in visited && queue.none { q -> q.signKey == it.signKey } &&
+                    shouldAttempt(it, started)
+            }
                 .forEach(queue::addLast)
         }
         dao.prunePeers(24, System.currentTimeMillis() - 3 * 24 * 3600_000L)
@@ -209,6 +217,11 @@ class Crawler(
         }
     }
 
+    private fun shouldAttempt(peer: PeerEntity, now: Long): Boolean {
+        if (peer.failures == 0 || peer.lastTry == 0L) return true
+        return now - peer.lastTry >= peerRetryDelayMs(peer.failures)
+    }
+
     companion object {
         private const val TAG = "Crawler"
 
@@ -216,9 +229,21 @@ class Crawler(
         const val KEY = "crawl"
         private const val MAX_PEERS = 500
         private const val MAX_TIME = 10 * 60_000L
-        private const val PARALLEL = 6
-        private const val MAX_BLOCK_DOWNLOADS = 6
+        private const val MAX_BLOCK_DOWNLOADS = 4
         private const val MAX_NEW_RECORDS = 5000
         private const val INDEX_PAGE_SIZE = 20_000
     }
+}
+
+internal fun crawlConcurrency(peersUp: Int, bestPeerRttMs: Int?): Int = when {
+    peersUp <= 1 -> 1
+    bestPeerRttMs != null && bestPeerRttMs > 250 -> 1
+    peersUp == 2 || bestPeerRttMs == null || bestPeerRttMs > 150 -> 2
+    else -> 4
+}
+
+internal fun peerRetryDelayMs(failures: Int): Long {
+    if (failures <= 0) return 0
+    val multiplier = 1L shl (failures - 1).coerceIn(0, 7)
+    return (30_000L * multiplier).coerceAtMost(6 * 60 * 60_000L)
 }
