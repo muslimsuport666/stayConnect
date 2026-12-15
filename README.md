@@ -1,337 +1,279 @@
 # stayConnect
 
-Android-приложение (Kotlin + Compose) и сервер для сбора и обмена данными Wi-Fi точек доступа.
-Логика нотариуса (журнал баллов), форматы и крипто вынесены в общее **Rust-ядро** (`core/`, см. ниже).
+stayConnect is an Android app and a Linux server for collecting, encrypting, verifying, and sharing Wi-Fi network information.
 
-## Как это устроено
+The project combines:
 
-**Пополнение данных**
-- **Фото роутера** — камерой или из галереи; **вся галерея** — вкладка «Фото», обработка в фоне с продолжением после остановки.
-- **QR-код** Wi-Fi (`WIFI:T:WPA;S:…;P:…;;`) — камерой или со **скриншота** («Добавить» → «Скриншот с QR-кодом»):
-  распознаётся на телефоне, без OpenRouter; мелкий QR, тёмная тема и большие поля не мешают.
-- **«Поделиться» из других приложений** — stayConnect принимает изображения (одно или несколько) и текст:
-  одно изображение с QR открывает форму для проверки, без QR — распознаётся как фото роутера;
-  несколько — разбираются в фоне, найденные сети сохраняются сразу; Wi-Fi QR-строка текстом — тоже форма.
-  Копия присланного изображения живёт только на время распознавания.
-- **Вручную**, в том числе выбор из сетей рядом (подставляет SSID, BSSID и тип защиты).
-- **CSV-файл** — список сетей в CSV: колонки **MAC, название, пароль** («Добавить» → «Импорт из CSV»).
-  Заголовок не обязателен: без него колонки читаются как MAC, название, пароль; с заголовком —
-  по названиям колонок (MAC/SSID/Password, «MAC-адрес», «Имя сети», «Пароль» и т. п., порядок любой).
-  Разделитель (запятая, точка с запятой, табуляция) определяется сам, кодировка — UTF-8 или windows-1251.
-  Новая сеть добавляется, уже известная (та же MAC+имя) — обновляется паролем; сеть без пароля — открытая.
+- Kotlin and Jetpack Compose for the Android client
+- a shared Rust core for ledger rules and binary formats
+- P2P synchronization over Yggdrasil
+- an optional Raft quorum for server-side ledger records
+- local Wi-Fi, photo, QR, CSV, and OpenStreetMap workflows
 
-**Разбор фото** (`photo/PhotoAnalyzer.kt`)
-1. EXIF: координаты, время съёмки, камера (нужно разрешение `ACCESS_MEDIA_LOCATION`).
-2. Wi-Fi QR-код на наклейке — распознаётся на телефоне, бесплатно.
-3. Фильтр на телефоне (ML Kit): есть ли текст вроде SSID / WPA / Password / Пароль. Не похожие на наклейку фото никуда не отправляются.
-4. Остальные фото (≤1600 px, JPEG) уходят на **ваш сервер → OpenRouter** (vision-модель со строгой JSON-схемой). Сервер фото не сохраняет; у OpenRouter запрошены провайдеры без сохранения данных (`data_collection: deny`).
+## Main features
 
-**Подпись и доступ** (`crypto/`, `sync/`, `core/`)
-- У каждого пользователя на телефоне есть ключи Ed25519 (подпись) и X25519 (шифрование); закрытые ключи зашифрованы ключом Android Keystore.
-- Каждая запись шифруется своим AES-256-GCM ключом и **подписывается ключом владельца**. Сервер видит только шифротекст и проверяет, что изменять запись может только её владелец.
-- Владелец выдаёт доступ: ключ записи заворачивается открытым ключом контакта (X25519 + HKDF). Отзыв — удаление этого ключа; при синхронизации запись пропадает у контакта.
-- Телефон получателя сам проверяет подпись владельца, поэтому сервер не может подменить данные.
-- Запросы к серверу подписываются (ключ + время + nonce), паролей и сессий нет.
-- Контакты добавляются по QR-коду ключа (Профиль → Мой ключ).
+- Add networks manually or through QR codes, router photos, the image gallery, shared images, or CSV import
+- Recognize router stickers locally with ML Kit and QR decoding
+- Optionally use OpenRouter or an OpenAI-compatible local vision API for photo analysis
+- Store network records in an Android Room database
+- Encrypt record payloads and wrap data keys for selected contacts
+- Search nearby Wi-Fi networks and verify passwords through Android Wi-Fi APIs
+- Plot network coverage and locations on an OpenStreetMap map
+- Import and export Wi-Fi information through the P2P object store
+- Run a Yggdrasil storage node and optional OCR service on a phone or Linux server
+- Reuse one notarized ledger implementation in Android and Rust server binaries
 
-**Карта и WiGLE**
-- Карта OpenStreetMap (osmdroid) — сети с координатами из EXIF, WiGLE или введёнными вручную.
-- WiGLE: поиск координат по BSSID (или по имени, если оно уникально) и загрузка ваших сетей (MAC, SSID, тип защиты, координаты — **без паролей**). Ключи — wigle.net → Account → API Token.
+## Architecture
 
-## Распределённая сеть (yggdrasil-lite)
+```text
+Android app (Kotlin/Compose)
+  ├── Room storage and UI
+  ├── Ed25519/X25519 and AES-GCM implementation
+  ├── P2P synchronization and Yggdrasil node
+  └── Rust sccore library through JNI
 
-Все узлы — телефоны и сервер — связаны через [yggdrasil-lite](https://github.com/vasil646srb/yggdrasil-lite):
-приложение запускает `tcp_node` (лежит в APK как `libyggnode.so`, собирается `scripts/build-ygg.sh`) с SOCKS для
-исходящих запросов и пробросом порта 7700 для входящих. Протокол и бинарные форматы — в [docs/PROTOCOL.md](docs/PROTOCOL.md).
+Rust core (core/)
+  ├── Binary protocol and notary engine
+  ├── Ledger replay and transaction validation
+  ├── Election implementation
+  └── JNI exports for Android
 
-- **Узел — лист, только подключение.** Транзит выключен: телефон не пересылает чужой трафик,
-  а только подключается к пирам и отдаёт своё. Это фича сборки `transit` в yggdrasil-lite — в `scripts/build-ygg.sh`
-  она выключена явно (`--no-default-features --features std`). Режим печатается узлом при старте
-  (`transit: off`) и виден в Профиле → «Узел хранения» и в журнале.
-- **Хранение как в IPFS.** Записи хранятся бинарными блоками, адрес блока — его SHA-256 (`files/blocks/<cid>`).
-  Каждый узел отдаёт свои блоки, список соседей и индекс; блоки проверяются по подписи публикатора.
-- Пароли в публикуемых блоках зашифрованы (`SCR1/SCR2`); Rust-сервер хранит только подписанный блок,
-  проверяет подпись и CID и не импортирует/синхронизирует CSV в открытом виде.
-- **Обход сети раз в час** (WorkManager): от сервера и известных узлов по спискам их соседей,
-  до 500 узлов за обход; параллельность подстраивается по числу Ygg-пиров и их RTT из вывода `tcp_node`,
-  неудачные узлы получают экспоненциальную паузу перед повтором. Новые записи скачиваются,
-  свои — разносятся по живым узлам.
-  Опция «Полная P2P-нода» доступна в простом и полном режиме: держит Yggdrasil и сервер хранения
-  в foreground-службе, при запуске сразу пытается синхронизироваться с известными узлами.
-  Для синхронизации нужен доступный узел сети; статус, адрес и число пиров видны в профиле.
-- **Пароль зашифрован**, ключ записи разделён по схеме Шамира между 1–5 хранителями (сервер + надёжные узлы,
-  нужно больше половины). По одной доле пароль не узнать; хранитель выдаёт долю только по квитанции нотариуса.
+Linux binaries
+  ├── scserver: P2P server and quorum ledger
+  ├── sctracker: Yggdrasil-NG peer discovery tracker
+  └── tcp_node: bundled Yggdrasil overlay node
 
-## Баллы
+Auxiliary
+  ├── rainbow/: rainbow-table CLI and storage format
+  └── docs/: protocol and Linux server documentation
+```
 
-Балансы ведёт сервер-нотариус: журнал подписан, связан хешами, и любой узел пересчитывает его сам
-(приложение показывает баланс по своей копии журнала).
+## Android app
 
-| Событие | Баллы (по умолчанию) |
+### Record input
+
+Records can be created in several ways:
+
+- Manual entry with SSID, BSSID, security type, coordinates, and password
+- Wi-Fi QR codes from the camera or a shared screenshot
+- Router sticker photos and gallery images
+- Images or text shared by another Android app
+- CSV import with `MAC, SSID, password` or named columns
+
+CSV reading detects comma, semicolon, or tab separators and supports UTF-8 and Windows-1251 encodings.
+
+### Encryption and sharing
+
+- Owners use Ed25519 keys for signatures and X25519 keys for key exchange.
+- Android private keys are stored through Android Keystore.
+- Record payloads are encrypted with AES-256-GCM.
+- Access keys can be wrapped for a contact with X25519 and HKDF.
+- Revoking access removes the wrapped key; recipients can no longer read a new copy of the record.
+
+### P2P storage
+
+The app can run a Yggdrasil node through `tcp_node/libyggnode.so`. Storage blocks are addressed by SHA-256 CID and copied between peers. Blocks and node announcements are verified before use.
+
+The Android app supports a long-lived foreground storage node, but the node mode is optional.
+
+### Nearby networks and coverage
+
+The app scans Wi-Fi when granted location and nearby-device permissions. It can match a visible BSSID to a known record and use Android's Wi-Fi connection flow to test or apply a password.
+
+Signal measurements are stored by location cell and can be used to show approximate coverage zones. Record names and passwords are not part of the coverage map.
+
+### Languages
+
+English and Russian UI resources are included:
+
+- `app/src/main/res/values/strings_ui.xml`
+- `app/src/main/res/values-ru/strings_ui.xml`
+
+## Rust core
+
+The `core/` crate contains the shared `sccore` library and Rust binaries.
+
+It provides:
+
+- binary protocol parsing and serialization
+- Ed25519 and X25519 cryptographic helpers
+- notarized ledger validation and replay
+- Android JNI exports
+- the `scserver` and `sctracker` executables
+- Raft quorum support for server ledger records
+
+Run Rust tests:
+
+```bash
+cd core
+cargo test
+```
+
+Build the Android JNI library:
+
+```bash
+./scripts/build-core.sh
+```
+
+The script builds ARM64 and ARMv7 libraries and copies them into `app/src/main/jniLibs/`.
+
+## Linux server
+
+The release bundle contains:
+
+- `stayconnect-scserver-linux-x86_64`
+- `stayconnect-sctracker-linux-x86_64`
+- `stayconnect-tcp_node-linux-x86_64`
+- Linux server setup documentation
+
+The server supports:
+
+- P2P block and peer synchronization
+- a file-backed ledger
+- Raft quorum replication
+- a local or externally managed Yggdrasil overlay node
+- Yggdrasil-NG peer discovery through a separate tracker
+- optional initial administrator configuration with `SC_ADMIN`
+
+The server listens on a loopback HTTP port by default and publishes Yggdrasil P2P endpoints through the overlay network.
+
+Basic Linux build:
+
+```bash
+./scripts/build-server-linux.sh
+```
+
+The script requires Linux x86_64 and builds the server, tracker, and bundled `tcp_node`.
+
+For server installation and quorum setup, see [Linux server guide](./docs/server-linux.md).
+
+## Server configuration
+
+Important `scserver` environment variables:
+
+| Variable | Purpose |
 |---|---|
-| Новое подтверждённое устройство | +10 |
-| Первая успешная проверка записи (один раз) | публикатору +5, проверившему +2 |
-| Покупка доступа | цена (1–20, задаёт публикатор) переходит от покупателя публикатору |
-| Пароль не подошёл (в течение 24 ч, после неудачного подключения) | цена возвращается; 3 возврата с разных устройств снимают запись |
+| `SC_DATA` | Data directory for the ledger, Raft state, P2P blocks, keys, and peer records |
+| `SC_PORT` | Loopback HTTP port, default `8090` |
+| `SC_HOST` | HTTP bind address |
+| `SC_PUBLIC_PORT` | Yggdrasil P2P port, default `7700` |
+| `SC_ADMIN` | Initial 64-character hex Ed25519 public key |
+| `SC_QUORUM_BOOTSTRAP` | Create a new one-node quorum only during first genesis startup |
+| `SC_BOOTSTRAP` | Comma-separated initial P2P URLs |
+| `SC_CLUSTER_SERVERS` | Additional URLs to advertise |
+| `SC_YGG_ADDR` | External Yggdrasil IPv6 address when using `SC_YGG_NODE=off` |
+| `SC_YGG_NODE` | Set to `off` to manage `tcp_node` externally |
+| `SC_SOCKS` | SOCKS5 proxy address for P2P traffic |
+| `SC_SYNC_INTERVAL_SECS` | P2P synchronization interval |
+| `SC_MAX_BLOCKS` | Maximum P2P block-store size |
 
-**Защита от ферм.** MAC-адрес Android приложениям не отдаёт, поэтому:
-- *подтверждение телефона*: кнопка регистрации автоматически привязывает участника к Android ID; Google-аттестация
-  и проверка подписи приложения отключены по умолчанию. На одном Android ID может быть один активный участник;
-  новый ключ на том же телефоне забирает баланс старого. Android ID можно подменить на модифицированном устройстве;
-- *проверка подключением*: подтвердить запись или вернуть баллы можно, только реально подключившись
-  к сети с этим паролем (`WifiNetworkSpecifier`): система сама сообщает, подошёл ли пароль.
+`SC_PRIMARY_URL` is no longer supported. Quorum clusters use Raft membership management instead.
 
-Ограничения: на телефоне с root и разблокированным загрузчиком можно подменить ANDROID_ID и данные о приложении,
-поэтому без строгого режима защита от ферм слабее; аттестацию обходят и телефоны с утёкшими ключами производителя
-(сервер сверяет список отзыва Google);
-владелец двух телефонов может подтвердить свою запись сам — проверка всё равно требует настоящего подключения.
-
-## Нотариус на телефоне (отдельная сеть)
-
-Нотариуса (журнал баллов) можно поднять прямо в приложении, без ПК-сервера: **Профиль → «Узел хранения» →
-«Нотариус (своя сеть)»** (только полный режим). Телефон генерирует свой ключ нотариуса и начинает сам
-подписывать записи журнала (упрощённый движок внутри приложения — `p2p/NotaryEngine.kt`, те же правила и
-форматы, что у сервера `core/src/notary.rs`). Это самостоятельная сеть, не primary/replica-кластер ПК-серверов:
-для одной общей учётной базы на нескольких ПК-серверах используйте Raft-кворум по
-[руководству Linux-сервера](./docs/server-linux.md). В телефонном режиме база распределяется обычным обменом
-p2p: журнал целиком и блоки лежат на каждом узле.
-
-- **Новая независимая сеть.** Каждый телефон-нотариус ведёт свою сеть (свой ключ, чистый журнал); владелец
-  телефона — единственный администратор (начисления, обычный доступ). Другие телефоны находят его по флагу
-  «нотариус» в объявлении узла и регистрируются к нему как к обычному серверу.
-- **Доверительная регистрация** (режим разработки): аппаратная аттестация Google на телефоне-нотариусе не
-  проверяется — поэтому защита от «ферм» слабее, чем у ПК-сервера. Включение автоматически поднимает
-  постоянный узел.
-- **Упрощения по сравнению с ПК.** Нет кластера/Raft, нет аппаратной аттестации, нет передачи секретного
-  ключа между узлами и группового ключа администраторов/библиотеки: на своей сети админ — сам владелец.
-- Выключение возвращает телефон к роли обычного узла хранения.
-
-## Общее ядро на Rust (`core/`)
-
-Движок нотариуса, форматы журнала (SCL1, заявки) и крипто (Ed25519) вынесены в один Rust-крейт
-`core/` (`sccore`). Его используют и телефон, и сервер — одна копия правил вместо двух (раньше они
-дублировались в Kotlin и прежнем Go-бэкенде).
-
-- **Телефон** вызывает ядро через JNI: `libsccore.so` (собирается `scripts/build-core.sh`, кладётся в
-  `app/src/main/jniLibs/<abi>/`), тонкая обёртка `app/.../p2p/NotaryCore.kt`. Хранилище журнала остаётся в
-  Room: ядру передают записи (`load`), ядро возвращает новую подписанную запись (`submit`), Kotlin её
-  сохраняет.
-- **Тесты:** `cd core && cargo test` — проверяют байтовую совместимость с протоколом (actor-message, запись
-  журнала), подпись нотариуса, начисление стартовых баллов, replay журнала и коды отказов.
-- **Транспортный узел** (`tcp_node` → `libyggnode.so`) уже на Rust (`scripts/build-ygg.sh`).
-- **Сервер-нотариус на ядре** — `core/src/bin/scserver.rs`: минимальный HTTP-нотариус на том же движке,
-  что и телефоны. Хранит журнал в файле (`scserver-ledger.bin`), при старте читает и переигрывает его.
-  Эндпоинты нотариуса: `GET /n/v1/info`, `POST /n/v1/challenge`, `POST /n/v1/tx`,
-  `GET /n/v1/ledger?from=N`.   P2P API совместим с Android: `/p2p/v1/node`, `/peers`,
-  `/announce`, `/index`, `/block`. Блоки, объявления и курсоры переживают перезапуск;
-  crawler обменивается ими через Yggdrasil/SOCKS5.
-  Запуск: `SC_PORT=8090 SC_DATA=./srv ./target/release/scserver` (ключ нотариуса — `srv/scserver.key`,
-  ключ P2P-узла — `srv/p2p/node.key`; админ — `SC_ADMIN` hex или сам нотариус).
-  Для P2P задайте `SC_YGG_ADDR` (адрес узла Yggdrasil), `SC_PUBLIC_PORT` (публичный overlay-порт,
-  обычно 7700), `SC_SOCKS=127.0.0.1:17720` и при необходимости `SC_BOOTSTRAP` (URL начальных узлов,
-  через запятую). Сначала поднимите `tcp_node` с SOCKS и пробросом `--forward 7700:8090 --open 7700`,
-  затем запустите Rust-сервер. При использовании другого внутреннего порта поменяйте значение после
-  двоеточия в `--forward`. Обход выполняется каждые `SC_SYNC_INTERVAL_SECS` (по умолчанию 300 секунд),
-  параллельность подстраивается по числу Ygg-пиров и их RTT из сводки `tcp_node`; не более 500 блоков
-  на загрузку и раздачу одному пиру за цикл; лимит базы — `SC_MAX_BLOCKS`
-  (по умолчанию 10 000).
-  `SC_HOST=0.0.0.0` — слушать локальную сеть, чтобы подключаться
-  с телефона по WiFi (в приложении: Профиль → «Add server» → `http://<ip-пк>:8090` → «Use»). Для LAN откройте
-  порт: `sudo ufw allow from 192.168.0.0/16 to any port 8090 proto tcp`. Rust-сервер пока не реализует
-  хранение долей `/share` и `/release` и аппаратную аттестацию. Серверный журнал поддерживает Raft-кворум.
-  Собрать: `cd core && cargo build --release --features ygg-ng-tracker,server-quorum --bin scserver`.
-
-**Выборы нотариуса (с 6.2).** Переключатель «Нотариус по выборам» (Профиль → «Узел хранения», полный режим).
-Он включает постоянную P2P-ноду; журнал ведёт только выбранный участник.
-Машина выборов — `core/src/consensus.rs`, в приложении — `p2p/Election.kt`:
-- каждые 3 с узел рассылает подписанный пульс (`POST /p2p/v1/hb`) соседям-постоянным узлам;
-- если нотариуса нет, он молчит > 10 с или наступили новые сутки — узел голосует (`/p2p/v1/vote`) за
-  кандидата, которого все узлы вычисляют одинаково (наименьший `sha256(ключ ‖ срок)` среди живых);
-- набравший большинство живых узлов итог (`/p2p/v1/elect`, подписи голосовавших) рассылается всем; новый узел
-  берёт текущий итог через `GET /p2p/v1/elect`;
-- каждый итог увеличивает номер срока, побеждает больший — итог вернувшегося смещённого нотариуса отклоняется;
-- **кворум зависит от числа узлов** (большинство живых): пульс несёт номер срока, при появлении новых узлов
-  сеть переизбирает нотариуса с мандатом от большего числа голосов, а отставший узел забирает текущий итог
-  (`GET /p2p/v1/elect`). Так два телефона, поначалу выбравшие нотариусом каждый себя, сходятся на одном;
-- избранный узел запускает у себя движок нотариуса, остальные его останавливают. Один узел выбирает сам себя;
-- **кандидатом в нотариусы может быть только узел с аптаймом ≥ 60 с подряд** (`MIN_UPTIME_MS`): мигающие и
-  только что подключившиеся ноды в нотариусы не попадают. Это убирает «шторм» выборов. Плюс кулдаун: не
-  перевыбирать чаще, чем раз в 15 с (кроме реального молчания нотариуса > 10 с);
-- отставший/новый узел догоняет не новыми выборами, а принятием готового итога от живого нотариуса.
-
-**Администраторы.** В движке нотариуса сейчас **все зарегистрированные участники — администраторы** экономики
-(могут начислять баллы `GRANT` и выдавать обычный доступ `MEMBER_SET`). Доступ к базе знаний/группе
-администраторов по-прежнему привязан к ключу библиотеки (его нужно держать).
-
-**Общий журнал со сменяемым нотариусом (основа готова).** Запись журнала теперь помечается **сроком**
-(формат `SCL2`: как `SCL1`, но с номером срока после ts; старый `SCL1` читается как срок 0). Движок
-(`core/src/notary.rs`) при разборе проверяет подпись записи по **нотариусу её срока** (`set_term_notary`),
-а писать разрешает только нотариусу текущего срока. Значит один общий журнал продолжается при смене
-нотариуса, никому не нужен общий секретный ключ, а записи смещённого нотариуса в чужом сроке отбрасываются
-самим журналом. Проверено тестами (`shared_ledger_rotating_notary`, `non_notary_cannot_write`).
-Rust PC-сервер пока не связан с выборами телефона и работает как отдельный MVP-нотариус.
-
-## Если пароль больше не подходит
-
-- **Автор** меняет пароль в своей сети («Изменить») и нажимает «Обновить» в блоке «Публикация»: новая версия записи
-  заменяет старую на всех узлах, жалобы на старый пароль сбрасываются, снятая запись снова «ждёт проверки».
-- **Любой другой участник**, у которого есть пароль: на странице сети — «Пароль не подходит». Телефон проверяет старый
-  пароль подключением; если не подошёл — в журнал уходит жалоба (одна с устройства). Жалобы с 2 устройств
-  (`SC_REPORTS_TO_STALE`) снимают запись: «снята: не работает».
-- Можно сразу вписать **новый пароль**: телефон проверит его подключением и, только если подключился, опубликует вашей
-  записью вместо нерабочей. Старая запись снимается сразу, если уже была снята, иначе — когда новый пароль подтвердит
-  другой участник; до этого видны обе. Баллы за использование новой записи получает тот, кто её опубликовал.
-
-## Цена и награды
-
-- Цена записи фиксирована — **10 баллов** (`SC_FIXED_PRICE`; узлы не примут другую).
-- Автору — **10 баллов за публикацию** (`SC_PUBLISH_REWARD`), когда запись впервые подтвердит другой участник
-  (так нельзя набрать баллы публикацией мусора), и **по 10 за каждого нового пользователя** (`SC_USE_REWARD`):
-  повторные подключения того же устройства не оплачиваются.
-
-## Локальная модель через свой API
-
-Вместо OpenRouter можно указать свой OpenAI-совместимый сервер (Ollama, LM Studio, llama.cpp, vLLM и т. п.):
-Профиль → «Распознавание фото» → «Локальная модель (свой API)». Поля: адрес API (напр. `http://192.168.1.50:11434/v1`),
-имя модели (модель должна читать изображения), ключ необязателен, и переключатель «Строгий JSON (response_format)» —
-выключите, если модель его не поддерживает. Если адрес задан, телефон шлёт фото прямо туда (минуя OpenRouter и сеть);
-при пустом адресе — как раньше, OpenRouter или узлы сети. Постоянный узел с таким адресом тоже может раздавать распознавание.
-
-## Распознавание фото другими узлами
-
-Постоянный узел со своим ключом OpenRouter (или адресом локальной модели) может включить «Распознавать фото других участников» (Профиль → Узел хранения)
-и задать, сколько снимков в сутки принимать от одного участника (по умолчанию 10). Такой узел объявляет себя в сети
-флагом «распознаёт» (бит 4 в SCN1) и принимает `POST /p2p/v1/ocr` (`"SCOCR1" K32 участник u64 ts bytes jpeg S64 подпись`).
-Телефон без своего ключа ищет такие узлы среди известных, отправляет снимок первому ответившему (затем — узлам на ПК
-с `OPENROUTER_API_KEY`) и записывает в журнал OCR_SERVED: узлу — **1 балл за снимок** (`SC_OCR_REWARD`; один снимок
-оплачивается один раз; не больше `SC_OCR_REWARDS_PER_DAY` = 50 оплат в сутки по заявкам одного участника).
-
-## Языки
-
-Интерфейс на английском и русском; по умолчанию — язык системы (русский для русской системы, английский для остальных).
-Сменить можно в Профиле → «Язык» (как в системе / English / Русский), на Android 13+ — также в системных настройках языка
-приложения. Строки лежат в `res/values/strings_ui.xml` (английский) и `res/values-ru/strings_ui.xml` (русский).
-Описание роутера для базы знаний модель по-прежнему пишет по-русски.
-
-## Простой режим
-
-Для обычных пользователей приложение открывается в простом режиме — один экран без вкладок:
-**«Сети вокруг»** (поиск Wi-Fi рядом и что из этого есть в базе), **«Добавить сеть»** (фото наклейки, галерея,
-QR-код, скриншот с QR, вручную), «Мои сети», **профиль** (баланс, имя, отправить свой ключ, подтвердить устройство)
-и **подписка** — обычный доступ за 100 баллов себе или другому участнику. Кнопка «Полный режим» внизу открывает
-вкладки (каталог, карта, фото, настройки); вернуться — «Простой режим» в Профиле.
-
-- **Полная P2P-нода (сервер хранения на телефоне)** опционально включается переключателем в профиле как в простом, так и в полном режиме.
-- **Вверху всегда** — баланс баллов и число сетей в базе (`база: N`), плюс фоновые задачи и узлы на связи.
-- **Подключение с автоподстановкой пароля:** на экране «Сети рядом» у сети с доступом (своей или по обычному доступу) есть кнопка «Подключиться» — приложение берёт известный пароль и открывает системный диалог Wi-Fi уже заполненным.
-
-## Сети рядом, зоны покрытия, карта
-
-- **Доступ рядом.** Пока приложение открыто, оно раз в 30 секунд сканирует Wi-Fi. Если телефон видит сеть из каталога
-  (совпал BSSID), её имя и пароль открываются **бесплатно** (квитанция NEARBY, до 100 сетей в сутки) и появляются в «Сетях» и на карте.
-- **Только найденные сейчас.** В списке «Сети рядом» показываются лишь сети из свежего сканирования (до 90 секунд):
-  Android отдаёт и закешированные результаты, поэтому сети, которых рядом уже нет, убираются. Если результаты устарели,
-  приложение предлагает просканировать снова. Фоновые задачи (доступ рядом, замеры сигнала) берут более широкое окно (3 минуты) —
-  Android ограничивает частоту сканирования.
-- **Без доступа** видно только, что сеть рядом есть в базе; паролей нет (узлы не выдают квитанции NEARBY, TICKET, PURCHASE
-  без доступа; пароли, полученные раньше из каталога, удаляются с телефона). **Обычный доступ** — полный каталог:
-  все сети, пароль любой из них открывается бесплатно, а пароли сетей рядом — сами. Покупается навсегда за 100 баллов (`SC_MEMBER_PRICE`) — себе или в подарок другому участнику (Профиль → «Обычный доступ»), баллы сгорают;
-  администратор может **выдать** его бесплатно или **забрать выданный** им доступ (Меню администратора → «Доступ»), сделать администратором — «Админы».
-  **Купленный за баллы доступ отобрать нельзя** — он отмечен «куплен», кнопки «Убрать» у него нет, и сервер отклоняет такую попытку (поле `bought` в счёте).
-- **Монеты автору.** Когда телефон подключился к такой сети, приложение отправляет USE: автору пароля начисляются
-  новые баллы (по умолчанию 1, не больше 100 начислений автору в сутки; `SC_USE_REWARD`, `SC_USE_REWARDS_PER_DAY`, `SC_NEARBY_PER_DAY`).
-- **Замеры сигнала** — только точек доступа из базы (каталог и свои сети; другой диапазон того же роутера тоже). Чужие точки рядом не записываются, не отправляются и не показываются; замеры других точек от старых версий удаляются. Каждое сканирование с координатами (точность ≤ 40 м) — замер: BSSID, уровень, место.
-  Зона покрытия: центр — среднее мест, взвешенное по силе сигнала; радиус — до уровня −85 dBm по модели затухания
-  (уровень на 1 м подбирается по замерам) и не меньше самого дальнего места с сигналом не хуже −85 dBm; средний уровень — по всем замерам.
-  Замеры уходят в сеть объектами SCM1 по клеткам ~11 м, без времени, подписаны одноразовым ключом — нельзя узнать, чей телефон.
-- **Карта** показывает только где есть сигнал Wi-Fi: полупрозрачные зоны (зелёная — сильный, жёлтая — средний,
-  красная — слабый; где зоны пересекаются, цвет гуще). Имён сетей, паролей и точек на карте нет — сети видно только
-  через поиск Wi-Fi рядом. Нажатие на зону — средний уровень, размер и число замеров. Кнопка «Где я».
-
-## Без главного сервера
-
-MVP разделяет данные на две базы:
-
-- **Сетевая база объектов** — подписанные блоки идентифицируются SHA-256 CID и реплицируются между
-  подключёнными телефонами/серверами. Трекер пополняет каталог адресов серверов; P2P-обход распространяет
-  найденные адреса и новые блоки. Зашифрованные записи доступны только владельцам ключей.
-- **База учёта и администрирования** — один журнал `SCL1` на сеть: primary единственный подписывает записи,
-  read-only реплики периодически копируют и проверяют цепочку подписей/хешей. Клиент может обратиться к любой
-  реплике; она передаст запись primary. При недоступности primary новые операции учёта временно недоступны.
-  Разные ключи primary по-прежнему означают разные сети баллов.
-
-## Журнал и база данных
-
-Профиль → **«Журнал и база данных»** (в простом режиме — та же кнопка в карточке профиля): две вкладки.
-
-- **Журнал** — что происходит прямо сейчас: фоновые задачи (синхронизация, обход сети, публикация,
-  распознавание фото, импорт CSV), операции с базой (сеть сохранена, обновлена, удалена), ход синхронизации
-  и обхода сети, обновление журнала баллов, выборы нотариуса. Фильтры «Все / Проблемы / Ошибки»,
-  кнопка «Поделиться» выгружает журнал в файл, «Очистить» сбрасывает его. Буфер живёт в памяти
-  (последние 1000 записей) и одновременно дублируется в logcat.
-- **База данных** — где лежат данные и сколько их: файлы `stayconnect.db` (Room: сети, контакты, задачи по фото)
-  и `p2p.db` (узлы, каталог, объекты сети, доли ключей, журнал баллов, серверы), папка `files/blocks` с блоками
-  по хешу SHA-256, папка `files/photos`; счётчики по каждой таблице и короткое объяснение пути данных:
-  запись на телефоне → шифрование и подпись → объект сети → блок → соседи по Yggdrasil.
-
-## Фоновая работа
-
-Обновления и синхронизация идут **в фоновом потоке системы** (WorkManager), а не в процессе интерфейса:
-телефон занимается этим только когда есть сеть, батарея не разряжена и есть свободное место.
-
-- **Синхронизация и обновление** — раз в 15 минут (интервал настраивается: 5/15/30/60) и только по сети;
-  при ошибке — повтор с нарастающей паузой (5 минут, экспоненциально). Разовое обновление не копит очередь:
-  если задача уже стоит, новая не добавляется.
-- **Обход сети** (до 500 узлов) — раз в час, тоже только при заряженном телефоне.
-- **Замеры сигнала Wi-Fi** — раз в 60 секунд (30/60/120/300 настраивается) и только пока приложение открыто.
-- **Экономный режим** — на низком заряде и не заряжая телефон обход сети (< 30%) и замеры сигнала (< 30%) не запускаются,
-  синхронизация — только при критически низком заряде (< 10%).
-- Пока приложение открыто, лёгкое обновление интерфейса (баланс, роли, раздача замеров) — не чаще раза в минуту
-  и не поверх предыдущего; тяжёлая синхронизация из него убрана.
-
-Всё это настраивается в профиле → **«Фоновая работа»**; что происходит, видно в журнале (Профиль → «Журнал и база данных»).
-
-## Сервер
-
-В Releases публикуется архив Linux x86_64 с Rust-сервером и встроенным `tcp_node`. При запуске сервер
-сам подключается к Yggdrasil, открывает HTTP-сервис только в overlay-сети, запускает локальный SOCKS5
-для P2P-синхронизации и предоставляет команды `help`, `status`, `peers`, `logs` и `quit`.
+For a one-node quorum:
 
 ```bash
-tar -xzf stayconnect-server-linux-x86_64.tar.gz
-cd stayconnect-server-linux-x86_64
 mkdir -p data
-SC_DATA=./data SC_BOOTSTRAP='http://[YGG_IPV6_ИЗВЕСТНОГО_УЗЛА]:7700' \
-  ./stayconnect-scserver-linux-x86_64
+SC_DATA=./data SC_QUORUM_BOOTSTRAP=true ./stayconnect-scserver-linux-x86_64
 ```
 
-`SC_BOOTSTRAP` указывает на уже работающий узел stayConnect: Yggdrasil сам находит Ygg-пиры, но для
-синхронизации stayConnect серверу нужен начальный P2P-сосед. После запуска добавьте в приложении адрес
-`http://[YGG_IPV6_ИЗ_ВЫВОДА]:7700` (Профиль → Сервер). Роутер настраивать не нужно: серверный порт
-открыт в Yggdrasil, а локальный HTTP-порт слушает только `127.0.0.1`. Сохраняйте весь каталог `SC_DATA`
-между перезапусками. Подробности, команды и переменные окружения — в [руководстве Linux-сервера](./docs/server-linux.md).
+Do not enable quorum bootstrap on subsequent starts or on joining nodes.
 
-Rust MVP хранит объекты по хешам и синхронизирует их с найденными P2P-соседями. Учётный журнал и
-права администрирования хранятся отдельно, но primary и реплики одной сети используют один ключ журнала;
-кластерный консенсус и аппаратная аттестация не входят в MVP.
-В архиве также есть отдельный `sctracker` для Yggdrasil-NG: он пополняет ту же базу найденных узлов
-через локальный `getPeers` Admin API и проверяет только прямых Ygg-пиров на `SC_PUBLIC_PORT`.
+## Build Android
 
-Опции запуска: `SC_HOST` (по умолчанию `127.0.0.1`), `SC_PORT` (8090), `SC_DATA` (каталог данных),
-`SC_ADMIN` (необязательный hex-ключ администратора; по умолчанию администратор — сам нотариус).
+Prerequisites:
 
-## Сборка приложения
+- Android SDK
+- Android NDK
+- Rust toolchain
+- Java 17
+
+Build and test:
 
 ```bash
-./gradlew testDebugUnitTest    # тесты Android
-cd core && cargo test --features ygg-ng-tracker,server-quorum # Rust-ядро, 3-узловой quorum и трекер
-./scripts/build-server-linux.sh # Linux x86_64 сервер, трекер и tcp_node
-./scripts/build-core.sh        # пересобрать libsccore.so (Rust-ядро) под Android
-./scripts/build-ygg.sh         # пересобрать tcp_node под Android из ~/yggdrasil-lite
+./gradlew testDebugUnitTest
+./gradlew assembleRelease \
+  -PreleaseVersionCode=54 \
+  -PreleaseVersionName=7.7
 ```
 
-На каждый push в `main` GitHub Actions тестирует и собирает Rust-сервер и Android APK, затем публикует
-GitHub Release. Чтобы APK обновлялся поверх установленной версии, добавьте в **Settings → Secrets and variables
-→ Actions** секреты `ANDROID_KEYSTORE_BASE64` (base64 существующего `release.jks`),
-`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` и `ANDROID_KEY_PASSWORD`. Не меняйте keystore:
-без исходного ключа подписи Android не примет обновления поверх прежней установки.
+Release builds use signing values from `ANDROID_*` environment variables or `keystore.properties`.
+
+For details, see [Android build documentation](./docs/PROTOCOL.md) and the release workflow in [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+## Protocol
+
+The binary protocol is documented in [docs/PROTOCOL.md](./docs/PROTOCOL.md).
+
+Important conventions:
+
+- Binary integers are big-endian
+- Length-prefixed values use unsigned varint encoding
+- Object IDs are SHA-256 hashes of the signed payload
+- Ed25519 keys sign owner and notarized ledger operations
+- X25519 and HKDF wrap record and key-sharing secrets
+- A ledger entry references the previous entry hash
+- Ledger entries are replayable by independent nodes
+
+## Ledger and administration
+
+The notary engine validates transactions, updates balances, and emits signed ledger entries. Ledger operations include registration, publishing, confirmation, purchases, refunds, administration, membership, replacement, OCR services, and distributed key records.
+
+Server clusters replicate the ledger through Raft. Nodes can forward client requests to the elected leader. Ledger writes require quorum commit; read-only access remains available from retained local state where the implementation permits it.
+
+The Rust server, Android engine, and Kotlin wrappers share protocol formats, but the user-facing implementation is still evolving. The phone's simplified notary mode and server quorum mode are separate deployment modes.
+
+## Tests
+
+Run Android tests:
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+Run Rust core tests:
+
+```bash
+cd core
+cargo test
+cargo test --features ygg-ng-tracker,server-quorum
+```
+
+Run tests for the Go server package:
+
+```bash
+cd server
+go test ./...
+```
+
+Run rainbow-table tests:
+
+```bash
+cd rainbow
+cargo test
+```
+
+## Known implementation boundaries
+
+- The `server/` package is legacy Go code and is not the same binary as the Rust `scserver` release.
+- Distributed admin-group keys are currently implemented as ledger protocol structures. Threshold or multi-admin signing policy may still require future protocol work.
+- Hardware attestation is available in some Android/server paths but is not the default trusted setup for all deployments.
+- P2P and ledger storage are separate state domains.
+- Offline operation and replay behavior vary by deployment mode.
+- Release signing credentials must be kept outside source control.
+
+## Release build
+
+On pushes to `main`, GitHub Actions `.github/workflows/release.yml` can build:
+
+- Linux `scserver`
+- Linux `sctracker`
+- Linux `tcp_node`
+- Signed Android APK
+
+The workflow creates a GitHub release named `stayConnect 7.7.<run-number>` with a tag such as `main-<run-number>-<attempt>`.
+
+For reproducible Android updates, keep and protect the original release keystore.
+
+## License
+
+stayConnect components declare MPL-2.0 in their Rust packages and in the Linux release bundle. Keep third-party licenses and source provenance when distributing binaries.
