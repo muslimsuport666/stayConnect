@@ -46,7 +46,7 @@ class CryptoTest {
         assertTrue(a.id == c.id && a.boxId == c.boxId)
     }
 
-    /** Пишет тестовый вектор, который проверяет Go-сервер (server/interop_test.go). */
+    /** Пишет тестовый вектор для межплатформенной проверки подписи. */
     @Test
     fun writeInteropVector() {
         val me = newIdentity()

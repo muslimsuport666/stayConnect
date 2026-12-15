@@ -91,6 +91,62 @@ fn replay_rebuilds_state() {
 }
 
 #[test]
+fn read_only_replica_verifies_and_applies_primary_ledger() {
+    let notary_seed = [7u8; 32];
+    let actor_seed = [9u8; 32];
+    let actor = actor_pub(&actor_seed);
+    let notary_pub = crypto::ed_pub(&notary_seed);
+    let admin_hex = to_hex(&actor);
+    let mut primary = Engine::new(notary_seed, admin_hex.clone());
+    let body = register_body(&[2u8; 32], &[3u8; 32], &[4u8; 16]);
+    let row = primary
+        .submit(&tx_request(&actor_seed, tx::REGISTER, &body))
+        .unwrap();
+
+    let mut replica = Engine::new_replica(notary_pub, admin_hex);
+    replica.append_replica_entry(&row).unwrap();
+    assert_eq!(replica.last_seq(), 1);
+    assert_eq!(replica.balance(&to_hex(&actor)), 10);
+    assert_eq!(
+        replica
+            .submit(&tx_request(&actor_seed, tx::REGISTER, &body))
+            .unwrap_err()
+            .code,
+        503
+    );
+
+    let mut tampered = row;
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    assert_eq!(replica.append_replica_entry(&tampered).unwrap_err().code, 409);
+    let mut empty_replica = Engine::new_replica(notary_pub, to_hex(&actor));
+    assert_eq!(empty_replica.append_replica_entry(&tampered).unwrap_err().code, 401);
+}
+
+#[test]
+fn notary_info_advertises_replica_urls() {
+    let mut engine = Engine::new([7u8; 32], to_hex(&[1u8; 32]));
+    let urls = vec![
+        "http://[200:1::1]:7700".to_string(),
+        "http://[200:2::2]:7700".to_string(),
+    ];
+    engine.set_server_urls(urls.clone());
+
+    let info = engine.info();
+    let mut reader = sccore::binfmt::Reader::new(&info);
+    reader.fixed(32).unwrap();
+    for _ in 0..6 {
+        reader.u32().unwrap();
+    }
+    reader.u8().unwrap();
+    assert_eq!(reader.uv().unwrap(), urls.len() as u64);
+    let advertised: Vec<String> = (0..urls.len())
+        .map(|_| String::from_utf8(reader.bytes(256).unwrap()).unwrap())
+        .collect();
+    assert_eq!(advertised, urls);
+}
+
+#[test]
 fn duplicate_nonce_rejected() {
     let notary_seed = [7u8; 32];
     let actor_seed = [9u8; 32];

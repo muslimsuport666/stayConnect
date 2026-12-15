@@ -20,14 +20,17 @@ git -C "$YGG" apply "$ROOT/scripts/patches/yggdrasil-lite-socks.patch"
 
 cargo test --manifest-path "$YGG/Cargo.toml" --features transit --bin tcp_node
 cargo build --manifest-path "$YGG/Cargo.toml" --release --features transit --bin tcp_node
-cargo test --manifest-path "$ROOT/core/Cargo.toml"
-cargo build --manifest-path "$ROOT/core/Cargo.toml" --release --bin scserver
+cargo test --manifest-path "$ROOT/core/Cargo.toml" --features ygg-ng-tracker
+cargo build --manifest-path "$ROOT/core/Cargo.toml" --release --features ygg-ng-tracker --bin scserver
+cargo build --manifest-path "$ROOT/core/Cargo.toml" --release --features ygg-ng-tracker --bin sctracker
 
 mkdir -p "$DIST"
 cp "$ROOT/core/target/release/scserver" "$DIST/stayconnect-scserver-linux-x86_64"
+cp "$ROOT/core/target/release/sctracker" "$DIST/stayconnect-sctracker-linux-x86_64"
 cp "$YGG/target/release/tcp_node" "$DIST/stayconnect-tcp-node-linux-x86_64"
 mkdir -p "$BUNDLE"
 cp "$DIST/stayconnect-scserver-linux-x86_64" "$BUNDLE/"
+cp "$DIST/stayconnect-sctracker-linux-x86_64" "$BUNDLE/"
 cp "$DIST/stayconnect-tcp-node-linux-x86_64" "$BUNDLE/"
 cp "$ROOT/docs/server-linux.md" "$BUNDLE/README.md"
 cp "$ROOT/scripts/patches/yggdrasil-lite-socks.patch" "$BUNDLE/"

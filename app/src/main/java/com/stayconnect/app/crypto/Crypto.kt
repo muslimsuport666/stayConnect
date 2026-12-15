@@ -21,7 +21,7 @@ fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").d
 
 fun ByteArray.hex(): String = joinToString("") { "%02x".format(it) }
 
-/** Сообщение, которое подписывается в каждом запросе к серверу (см. server/crypto.go). */
+/** Сообщение, которое подписывается в каждом запросе к серверу. */
 fun requestMessage(method: String, uri: String, timeMs: Long, nonce: String, body: ByteArray): ByteArray =
     "SC1\n$method\n$uri\n$timeMs\n$nonce\n${sha256(body).hex()}".toByteArray()
 
@@ -119,7 +119,7 @@ object Envelope {
 
     private const val SHARE_INFO = "stayconnect share v1"
 
-    /** Формат обёртки долей из docs/PROTOCOL.md (совместим с server/wrap.go). */
+    /** Формат обёртки долей из docs/PROTOCOL.md. */
     fun wrapShare(m: ByteArray, recipientBox: ByteArray, info: ByteArray): ByteArray {
         val ephPriv = X25519.generatePrivateKey()
         val ephPub = X25519.publicFromPrivate(ephPriv)

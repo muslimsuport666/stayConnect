@@ -14,10 +14,23 @@ curve25519-dalek = "4.1"
 sha2 = "0.10"
 getrandom = "0.2"
 jni = { version = "0.21", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
 
 [features]
 # Включается при кросс-сборке под Android: добавляет JNI-экспорты для приложения.
 android = ["dep:jni"]
+ygg-ng-tracker = ["dep:serde", "dep:serde_json"]
+
+[[bin]]
+name = "scserver"
+path = "src/bin/scserver.rs"
+required-features = ["ygg-ng-tracker"]
+
+[[bin]]
+name = "sctracker"
+path = "src/bin/sctracker.rs"
+required-features = ["ygg-ng-tracker"]
 
 [profile.release]
 opt-level = "z"

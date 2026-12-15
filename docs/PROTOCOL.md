@@ -112,10 +112,12 @@ S64 notarySig
 Хранитель проверяет подпись нотариуса, тип 3/5 (тип 3 — не старше 1 часа), что
 `receipt.publisher` = владелец доли, и возвращает `wrap(share, receipt.buyerBox, recordId‖index)`.
 
-Rust PC-сервер (`scserver`) хранит блоки в `SC_DATA/p2p/blocks/`, объявления узлов в
+Rust PC-сервер (`scserver`) хранит hash-addressed блоки общей P2P-базы в `SC_DATA/p2p/blocks/`, объявления узлов в
 `SC_DATA/p2p/peers/`, а курсоры синхронизации — в `SC_DATA/p2p/sync.bin`. При запуске он
 перепроверяет подписи и CID файлов. Для исходящих соединений к Yggdrasil-узлам используется
 локальный SOCKS5 `SC_SOCKS`; `SC_BOOTSTRAP` принимает список URL вида `http://[200::...]:7700`.
+Отдельный `sctracker` читает прямые подключения из loopback Admin JSON-line API Yggdrasil-NG (`getPeers`),
+проверяет на `SC_PUBLIC_PORT` только узлы `up=true` и пишет подтверждённые подписи SCN1 в тот же каталог peers.
 Обход ограничен 500 скачиваниями и 500 отправками на узел за цикл; курсоры сохраняются между
 перезапусками. `offset` позволяет продолжить выборку, не пропуская записи после первых 20 000.
 
@@ -163,6 +165,7 @@ str camera  str llmModel  str infoJson  bytes image(пусто; если при�
 | `GET /admin/v1/stats` | администратор | сводка журнала и библиотеки (JSON) |
 
 У каждого сервера кластера своя часть библиотеки; приложение ищет по всем серверам сети сразу.
+Журнал нотариуса и учёт/администрирование отдельны от общей P2P-базы объектов; единый консенсус журналов в MVP не реализован.
 
 Поля фильтров: `manufacturer, model, device_type, isp, hardware_version, firmware_version, wifi_standard, band,
 mac_prefix, default_admin_url, country_of_origin, power_input`. Значение — подстрока без учёта регистра;

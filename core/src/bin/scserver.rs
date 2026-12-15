@@ -1,7 +1,7 @@
 //! Нотариус-сервер на общем Rust-ядре (sccore): тот же движок журнала, что и на телефонах.
 //! Минимальный HTTP без внешних зависимостей. Журнал хранится в файле (append), при старте читается.
 //!
-//! Эндпоинты (как у Go-сервера и телефонного StorageServer):
+//! Эндпоинты, совместимые с телефонным StorageServer:
 //!   GET  /n/v1/info        — ключ нотариуса и параметры сети
 //!   POST /n/v1/challenge   — одноразовый nonce для регистрации
 //!   POST /n/v1/tx          — подписать заявку, вернуть запись журнала
@@ -33,6 +33,8 @@ struct Store {
     rows: Vec<Vec<u8>>,
     ledger_path: PathBuf,
     p2p: P2pDb,
+    primary_url: Option<String>,
+    socks: Option<SocketAddr>,
 }
 
 struct YggNodeRuntime {
@@ -280,18 +282,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log_line("Ygg: disabled; set SC_YGG_ADDR and use SC_YGG_NODE=off for an external node");
     }
 
-    // Ключ нотариуса: файл из 32 байт, иначе сгенерировать и сохранить.
-    let key_path = dir.join("scserver.key");
-    let seed = load_or_make_key(&key_path);
-    // Админ сети: из SC_ADMIN (hex) или сам нотариус (владелец).
-    let admin_hex = std::env::var("SC_ADMIN").ok().filter(|s| s.len() == 64).unwrap_or_else(|| {
-        to_hex(&sccore::crypto::ed_pub(&seed))
-    });
-
-    let mut eng = Engine::new(seed, admin_hex.clone());
+    let primary_url = std::env::var("SC_PRIMARY_URL")
+        .ok()
+        .map(|url| url.trim().trim_end_matches('/').to_string())
+        .filter(|url| !url.is_empty());
+    let is_replica = primary_url.is_some();
+    if let Some(primary) = primary_url.as_ref() {
+        if !primary.starts_with("http://[") {
+            return Err("SC_PRIMARY_URL must be an HTTP URL with a Yggdrasil IPv6 address".into());
+        }
+    }
+    let (seed, notary_pub) = if primary_url.is_some() {
+        let value = std::env::var("SC_NOTARY_PUBLIC_KEY")
+            .map_err(|_| "SC_NOTARY_PUBLIC_KEY is required on a replica")?;
+        let value = value.trim();
+        if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("SC_NOTARY_PUBLIC_KEY must be 64 hex characters".into());
+        }
+        let bytes = sccore::binfmt::from_hex(value);
+        let public_key: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| "SC_NOTARY_PUBLIC_KEY must be 64 hex characters")?;
+        ([0; 32], public_key)
+    } else {
+        let key_path = dir.join("scserver.key");
+        let seed = load_or_make_key(&key_path);
+        (seed, sccore::crypto::ed_pub(&seed))
+    };
+    let admin_hex = match std::env::var("SC_ADMIN") {
+        Ok(value) if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) => value,
+        Ok(_) => return Err("SC_ADMIN must be a 64-character hex public key".into()),
+        Err(std::env::VarError::NotPresent) => to_hex(&notary_pub),
+        Err(error) => return Err(error.into()),
+    };
+    let mut eng = if primary_url.is_some() {
+        Engine::new_replica(notary_pub, admin_hex.clone())
+    } else {
+        Engine::new(seed, admin_hex.clone())
+    };
+    let mut cluster_urls: Vec<String> = std::env::var("SC_CLUSTER_SERVERS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .take(32)
+        .map(|url| url.trim_end_matches('/').to_string())
+        .collect();
+    if let Some(primary) = primary_url.as_ref() {
+        if !cluster_urls.iter().any(|url| url == primary) {
+            cluster_urls.insert(0, primary.clone());
+        }
+    }
+    eng.set_server_urls(cluster_urls);
     let ledger_path = dir.join("scserver-ledger.bin");
     let rows = read_ledger(&ledger_path);
-    eng.load(&rows);
+    if is_replica {
+        for raw in &rows {
+            eng.append_replica_entry(raw)
+                .map_err(|error| format!("invalid local replica ledger: {}", error.msg))?;
+        }
+    } else {
+        eng.load(&rows);
+    }
     let notary_hex = eng.notary_hex.clone();
     let last = eng.last_seq();
     let max_blocks = std::env::var("SC_MAX_BLOCKS")
@@ -299,12 +351,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let p2p = P2pDb::open(&dir, ygg, public_port, max_blocks)?;
 
-    let store = Mutex::new(Store { eng, rows, ledger_path, p2p });
+    let store = Mutex::new(Store {
+        eng,
+        rows,
+        ledger_path,
+        p2p,
+        primary_url,
+        socks,
+    });
     let store: &'static Mutex<Store> = Box::leak(Box::new(store));
 
     log_line(format!(
-        "scserver: notary {}  admin {}  seq {}  on {}:{}  ygg {:?}:{}",
-        notary_hex, admin_hex, last, host, port, ygg_addr, public_port
+        "scserver: {}  notary {}  admin {}  seq {}  on {}:{}  ygg {:?}:{}",
+        if is_replica { "replica" } else { "primary" },
+        notary_hex,
+        admin_hex,
+        last,
+        host,
+        port,
+        ygg_addr,
+        public_port
     ));
 
     let listener = TcpListener::bind((host.as_str(), port))?;
@@ -376,12 +442,12 @@ fn read_ledger(path: &PathBuf) -> Vec<Vec<u8>> {
     out
 }
 
-fn append_ledger(path: &PathBuf, raw: &[u8]) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let mut w = Writer::new();
-        w.bytes(raw);
-        let _ = f.write_all(&w.into_vec());
-    }
+fn append_ledger(path: &Path, raw: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut w = Writer::new();
+    w.bytes(raw);
+    f.write_all(&w.into_vec())?;
+    f.sync_data()
 }
 
 struct Resp {
@@ -436,6 +502,14 @@ fn serve(mut stream: TcpStream, store: &'static Mutex<Store>) -> std::io::Result
 }
 
 fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store>) -> Resp {
+    if method == "GET"
+        && store.lock().unwrap().primary_url.is_some()
+        && (path == "/n/v1/info" || path == "/n/v1/ledger")
+    {
+        if let Err(error) = sync_replica(store) {
+            log_line(format!("serving cached accounting replica; primary sync failed: {error}"));
+        }
+    }
     if path == "/p2p/v1/block" && method == "PUT" {
         return match store.lock().unwrap().p2p.store_block(body) {
             Ok(_) => resp(204, Vec::new()),
@@ -461,15 +535,7 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store
         ("GET", "/n/v1/info") => resp(200, store.lock().unwrap().eng.info()),
         ("POST", "/n/v1/challenge") => resp(200, store.lock().unwrap().eng.challenge()),
         ("POST", "/n/v1/tx") => {
-            let mut s = store.lock().unwrap();
-            match s.eng.submit(body) {
-                Ok(raw) => {
-                    s.rows.push(raw.clone());
-                    append_ledger(&s.ledger_path, &raw);
-                    resp(200, raw)
-                }
-                Err(rej) => resp(rej.code, rej.msg.into_bytes()),
-            }
+            submit_transaction(body, store)
         }
         ("GET", "/n/v1/ledger") => {
             let from = query
@@ -510,6 +576,80 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store
             resp(200, store.lock().unwrap().p2p.index_payload(since, offset))
         }
         _ => resp(404, b"not found".to_vec()),
+    }
+}
+
+fn submit_transaction(body: &[u8], store: &Mutex<Store>) -> Resp {
+    let (primary_url, socks) = {
+        let s = store.lock().unwrap();
+        (s.primary_url.clone(), s.socks)
+    };
+    if let Some(primary) = primary_url {
+        return match p2p::http_request(&primary, "POST", "/n/v1/tx", body, socks) {
+            Ok(response) if (200..300).contains(&response.status) => {
+                if let Err(error) = sync_replica(store) {
+                    log_line(format!("replica ledger catch-up after primary commit failed: {error}"));
+                }
+                resp(response.status, response.body)
+            }
+            Ok(response) => resp(response.status, response.body),
+            Err(error) => resp(503, format!("primary unavailable: {error}").into_bytes()),
+        };
+    }
+
+    let mut s = store.lock().unwrap();
+    match s.eng.submit(body) {
+        Ok(raw) => match append_ledger(&s.ledger_path, &raw) {
+            Ok(()) => {
+                s.rows.push(raw.clone());
+                resp(200, raw)
+            }
+            Err(error) => {
+                log_line(format!("ledger append failed: {error}"));
+                resp(500, b"ledger persistence failed".to_vec())
+            }
+        },
+        Err(rej) => resp(rej.code, rej.msg.into_bytes()),
+    }
+}
+
+fn sync_replica(store: &Mutex<Store>) -> Result<(), String> {
+    let (primary, socks, mut from) = {
+        let s = store.lock().unwrap();
+        let Some(primary) = s.primary_url.clone() else {
+            return Ok(());
+        };
+        (primary, s.socks, s.eng.last_seq().saturating_add(1))
+    };
+    loop {
+        let path = format!("/n/v1/ledger?from={from}");
+        let response = p2p::http_request(&primary, "GET", &path, &[], socks)?;
+        if response.status != 200 {
+            return Err(format!("primary returned HTTP {}", response.status));
+        }
+        let mut r = Reader::new(&response.body);
+        let count = r.uv().map_err(|error| error.0)?;
+        if count > 500 {
+            return Err("primary ledger page exceeds 500 entries".into());
+        }
+        if count == 0 {
+            r.done().map_err(|error| error.0)?;
+            return Ok(());
+        }
+        for _ in 0..count {
+            let raw = r.bytes(64 * 1024).map_err(|error| error.0)?;
+            let mut s = store.lock().unwrap();
+            s.eng
+                .append_replica_entry(&raw)
+                .map_err(|error| error.msg)?;
+            append_ledger(&s.ledger_path, &raw).map_err(|error| error.to_string())?;
+            s.rows.push(raw);
+            from = s.eng.last_seq().saturating_add(1);
+        }
+        r.done().map_err(|error| error.0)?;
+        if count < 500 {
+            return Ok(());
+        }
     }
 }
 
@@ -631,6 +771,12 @@ fn sync_once(
     ygg_peers: Option<&AtomicUsize>,
     ygg_best_rtt_ms: Option<&AtomicUsize>,
 ) {
+    if let Err(error) = sync_replica(store) {
+        log_line(format!("accounting replica sync failed: {error}"));
+    }
+    if let Err(error) = store.lock().unwrap().p2p.refresh_peers() {
+        log_line(format!("P2P peer database reload failed: {error}"));
+    }
     let (mut peers, self_record) = {
         let s = store.lock().unwrap();
         (s.p2p.peer_urls(), s.p2p.node_record())

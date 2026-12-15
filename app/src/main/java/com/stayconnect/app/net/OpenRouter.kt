@@ -51,7 +51,7 @@ data class KeyInfo(val label: String, val usage: Double, val limit: Double?) {
 
 /**
  * Прямые запросы к OpenRouter со своим ключом пользователя: фото не проходят через сервер.
- * Промпт и схема ответа те же, что в server/extract.go.
+ * Промпт и схема ответа соответствуют формату серверной библиотеки.
  */
 class OpenRouterClient(private val context: Context, private val settings: Settings) {
     private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(150, TimeUnit.SECONDS).build()
@@ -169,7 +169,7 @@ class OpenRouterClient(private val context: Context, private val settings: Setti
 
         private val MAC = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
 
-        /** Разбор ответа модели — как parseModelOutput в server/extract.go. */
+        /** Разбор ответа модели в формате серверной библиотеки. */
         fun parseModelOutput(content: String, model: String): ExtractResp {
             val cleaned = content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
             val start = cleaned.indexOf('{')
@@ -211,7 +211,7 @@ class OpenRouterClient(private val context: Context, private val settings: Setti
             ROUTER_STR_FIELDS.joinToString(", ") { "\"$it\"" } + "}}"
         }
 
-        /** Сбор сведений об устройстве для библиотеки знаний — тот же текст, что routerPrompt в server/extract.go. */
+        /** Сбор сведений об устройстве для библиотеки знаний. */
         private const val ROUTER_PROMPT =
             "Also fill \"router\" with everything you can learn about the network device in the photo, for a knowledge base of router models:\n" +
             "- is_network_device: true if a router, modem, ONT, mesh unit, repeater, access point or its label/box/manual is shown.\n" +

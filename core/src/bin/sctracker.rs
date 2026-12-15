@@ -1,0 +1,176 @@
+#[path = "scserver/p2p.rs"]
+#[allow(dead_code)]
+mod p2p;
+
+use serde::Deserialize;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv6Addr, SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::time::Duration;
+
+const MAX_ADMIN_RESPONSE: usize = 1024 * 1024;
+const MAX_DIRECT_PEERS: usize = 1000;
+
+#[derive(Deserialize)]
+struct AdminResponse {
+    status: String,
+    #[serde(default)]
+    error: Option<String>,
+    response: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct GetPeersResponse {
+    peers: Vec<AdminPeer>,
+}
+
+#[derive(Deserialize)]
+struct AdminPeer {
+    up: bool,
+    key: Option<String>,
+    address: Option<String>,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data_dir = PathBuf::from(std::env::var("SC_DATA").unwrap_or_else(|_| ".".into()));
+    std::fs::create_dir_all(&data_dir)?;
+
+    let admin_api = std::env::var("SC_YGG_ADMIN")
+        .unwrap_or_else(|_| "127.0.0.1:9001".into())
+        .parse::<SocketAddr>()?;
+    if !admin_api.ip().is_loopback() {
+        return Err(
+            "SC_YGG_ADMIN must be loopback-only; Yggdrasil-NG admin API has no authentication"
+                .into(),
+        );
+    }
+    let target_port = std::env::var("SC_PUBLIC_PORT")
+        .unwrap_or_else(|_| "7700".into())
+        .parse::<u16>()?;
+    if target_port == 0 {
+        return Err("SC_PUBLIC_PORT must be nonzero".into());
+    }
+    let interval = std::env::var("SC_TRACKER_INTERVAL_SECS")
+        .unwrap_or_else(|_| "300".into())
+        .parse::<u64>()?
+        .clamp(30, 86_400);
+
+    let mut db = p2p::P2pDb::open(&data_dir, None, target_port, 1)?;
+    println!(
+        "sctracker: Yggdrasil-NG admin tcp://{admin_api}, target port {target_port}, interval {interval}s"
+    );
+    loop {
+        if let Err(error) = discover(&mut db, admin_api, target_port) {
+            eprintln!("tracker cycle failed: {error}");
+        }
+        std::thread::sleep(Duration::from_secs(interval));
+    }
+}
+
+fn discover(db: &mut p2p::P2pDb, admin_api: SocketAddr, target_port: u16) -> Result<(), String> {
+    let peers = get_connected_peers(admin_api)?;
+    let mut checked = 0usize;
+    let mut added = 0usize;
+
+    for peer in peers
+        .into_iter()
+        .filter(|peer| peer.up)
+        .take(MAX_DIRECT_PEERS)
+    {
+        let (Some(key), Some(address)) = (peer.key, peer.address) else {
+            continue;
+        };
+        let Some(key) = decode_key(&key) else {
+            continue;
+        };
+        let Ok(address) = address.parse::<Ipv6Addr>() else {
+            continue;
+        };
+        let ygg = address.octets();
+        if ygg[0] & 0xfe != 0x02 || p2p::ygg_address_for_key(&key) != ygg {
+            continue;
+        }
+
+        checked += 1;
+        let base = format!("http://[{address}]:{target_port}");
+        let response = match p2p::http_request(&base, "GET", "/p2p/v1/node", &[], None) {
+            Ok(response) if response.status == 200 => response.body,
+            _ => continue,
+        };
+        if db
+            .store_discovered_peer(&response, &key, &ygg, target_port)
+            .is_ok()
+        {
+            added += 1;
+        }
+    }
+
+    println!(
+        "tracker: {} direct Ygg peers checked on port {}, {} signed stayConnect node(s) added",
+        checked, target_port, added
+    );
+    Ok(())
+}
+
+fn get_connected_peers(admin_api: SocketAddr) -> Result<Vec<AdminPeer>, String> {
+    let mut stream = TcpStream::connect_timeout(&admin_api, Duration::from_secs(3))
+        .map_err(|error| format!("cannot connect to Yggdrasil-NG admin API: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .write_all(b"{\"request\":\"getPeers\",\"arguments\":{},\"keepalive\":false}\n")
+        .map_err(|error| error.to_string())?;
+
+    let mut response = Vec::new();
+    BufReader::new(stream)
+        .take(MAX_ADMIN_RESPONSE as u64)
+        .read_until(b'\n', &mut response)
+        .map_err(|error| error.to_string())?;
+    if response.len() >= MAX_ADMIN_RESPONSE {
+        return Err("Yggdrasil-NG admin response exceeded 1 MiB".into());
+    }
+
+    let response: AdminResponse = serde_json::from_slice(&response)
+        .map_err(|error| format!("invalid admin JSON: {error}"))?;
+    if response.status != "success" {
+        return Err(response
+            .error
+            .unwrap_or_else(|| "admin request failed".into()));
+    }
+    serde_json::from_value::<GetPeersResponse>(response.response)
+        .map(|response| response.peers)
+        .map_err(|error| format!("invalid getPeers payload: {error}"))
+}
+
+fn decode_key(value: &str) -> Option<[u8; 32]> {
+    let bytes = sccore::binfmt::from_hex(value);
+    bytes.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_yggdrasil_ng_get_peers_response() {
+        let response = br#"{"status":"success","request":{"request":"getPeers"},"response":{"peers":[{"up":true,"key":"abababababababababababababababababababababababababababababababab","address":"200:abcd::1"},{"up":false,"key":"-","address":"-"}]}}"#;
+        let response: AdminResponse = serde_json::from_slice(response).unwrap();
+        let peers: GetPeersResponse = serde_json::from_value(response.response).unwrap();
+        assert_eq!(peers.peers.len(), 2);
+        assert!(peers.peers[0].up);
+        assert_eq!(peers.peers[0].address.as_deref(), Some("200:abcd::1"));
+        assert!(!peers.peers[1].up);
+    }
+
+    #[test]
+    fn admin_api_response_errors_are_reported() {
+        let response = br#"{"status":"error","error":"admin disabled","response":null}"#;
+        let response: AdminResponse = serde_json::from_slice(response).unwrap();
+        assert_eq!(response.status, "error");
+        assert_eq!(response.error.as_deref(), Some("admin disabled"));
+    }
+}

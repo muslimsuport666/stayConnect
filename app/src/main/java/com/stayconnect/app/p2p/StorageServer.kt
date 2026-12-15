@@ -183,7 +183,7 @@ object StorageServer {
         }
     }
 
-    /** Выдать долю ключа по квитанции нотариуса (тот же алгоритм, что server/p2p.go). */
+    /** Выдать долю ключа по квитанции нотариуса. */
     private suspend fun release(body: ByteArray): Resp {
         val r = BinReader(body)
         val receipt = r.bytes(8192)

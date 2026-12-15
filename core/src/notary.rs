@@ -1,5 +1,5 @@
 //! Движок нотариуса: журнал баллов, правила экономики, replay.
-//! Порт app/.../p2p/NotaryEngine.kt (который сам — порт server/notary.go + dist.go).
+//! Общая реализация правил нотариуса, используемая сервером и JNI-ядром приложения.
 //! Хранилище снаружи (в приложении — Room): load() получает записи, submit() возвращает новую.
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,7 @@ use crate::binfmt::{to_hex, BinError, Reader};
 use crate::crypto;
 use crate::wire::{self, tx, Transfer};
 
-// --- значения по умолчанию (как server/main.go) ---
+// --- значения по умолчанию нотариуса ---
 const STARTER: u32 = 10;
 const PUBLISH_REWARD: u32 = 10;
 const CONFIRM_REWARD: u32 = 2;
@@ -114,6 +114,8 @@ pub struct Engine {
     seed: [u8; 32],
     pub pubkey: [u8; 32],
     pub notary_hex: String,
+    writable: bool,
+    server_urls: Vec<String>,
     admin_key_hex: String,
     accounts: HashMap<String, Acct>,
     devices: HashMap<String, String>,
@@ -167,6 +169,8 @@ impl Engine {
             seed,
             pubkey,
             notary_hex: to_hex(&pubkey),
+            writable: true,
+            server_urls: Vec::new(),
             admin_key_hex,
             accounts: HashMap::new(),
             devices: HashMap::new(),
@@ -183,6 +187,19 @@ impl Engine {
             current_term: 0,
             term_notaries: HashMap::from([(0u64, pubkey)]),
         }
+    }
+
+    pub fn new_replica(notary_pubkey: [u8; 32], admin_key_hex: String) -> Self {
+        let mut engine = Self::new([0; 32], admin_key_hex);
+        engine.pubkey = notary_pubkey;
+        engine.notary_hex = to_hex(&notary_pubkey);
+        engine.term_notaries.insert(0, notary_pubkey);
+        engine.writable = false;
+        engine
+    }
+
+    pub fn set_server_urls(&mut self, urls: Vec<String>) {
+        self.server_urls = urls;
     }
 
     /// Текущий срок полномочий.
@@ -249,6 +266,9 @@ impl Engine {
 
     /// Приём заявки: вернуть подписанную запись журнала.
     pub fn submit(&mut self, req: &[u8]) -> Result<Vec<u8>, Reject> {
+        if !self.writable {
+            return Err(reject(503, "read-only ledger replica"));
+        }
         let r = wire::parse_tx_request(req)?;
         let msg = wire::actor_message(r.ty, &r.actor, &r.body);
         if !crypto::ed_verify(&r.actor, &msg, &r.sig) {
@@ -285,6 +305,33 @@ impl Engine {
         Ok(raw)
     }
 
+    /// Append one primary-signed journal entry to a read-only replica.
+    pub fn append_replica_entry(&mut self, raw: &[u8]) -> Result<(), Reject> {
+        let entry = wire::parse_entry(raw).map_err(|_| reject(400, "malformed ledger entry"))?;
+        if entry.seq <= self.last_seq {
+            return match self.entry(entry.seq) {
+                Some(existing) if existing == raw => Ok(()),
+                _ => Err(reject(409, "conflicting ledger entry")),
+            };
+        }
+        if entry.seq != self.last_seq + 1 || entry.prev.as_slice() != self.head {
+            return Err(reject(409, "ledger sequence or previous hash mismatch"));
+        }
+        let Some(notary) = self.term_notaries.get(&entry.term) else {
+            return Err(reject(401, "unknown ledger signing key"));
+        };
+        if !entry.notary_valid(notary) {
+            return Err(reject(401, "invalid ledger signature"));
+        }
+        self.cur_transfers.clear();
+        let actor_hex = to_hex(&entry.actor);
+        self.apply_tx(entry.ty, &actor_hex, &entry.body, entry.ts as i64, entry.seq)?;
+        self.head = entry.hash();
+        self.last_seq = entry.seq;
+        self.ledger.push(raw.to_vec());
+        Ok(())
+    }
+
     /// /n/v1/info — байты как у сервера (handleInfo).
     pub fn info(&self) -> Vec<u8> {
         let mut w = crate::binfmt::Writer::new();
@@ -296,7 +343,10 @@ impl Engine {
             .u32((TICKET_TTL_MS / 1000) as u64)
             .u32((REFUND_WINDOW_MS / 1000) as u64)
             .u8(REFUND_LIMIT as u32)
-            .uv(0); // кластер пуст
+            .uv(self.server_urls.len() as u64);
+        for url in &self.server_urls {
+            w.bytes(url.as_bytes());
+        }
         let admins: Vec<String> = if self.group.is_none() {
             self.admins_sorted()
         } else {

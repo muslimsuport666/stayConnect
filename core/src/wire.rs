@@ -1,4 +1,4 @@
-//! Форматы заявок и журнала (порт app/.../p2p/Wire.kt и server/formats.go).
+//! Форматы заявок и журнала, совместимые с приложением.
 
 use crate::binfmt::{BinResult, Reader, Writer};
 use crate::crypto;

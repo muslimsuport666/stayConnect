@@ -163,6 +163,21 @@ impl P2pDb {
         Ok(())
     }
 
+    #[allow(dead_code)]
+    pub fn store_discovered_peer(
+        &mut self,
+        raw: &[u8],
+        expected_sign: &[u8; 32],
+        expected_ygg: &[u8; 16],
+        expected_port: u16,
+    ) -> Result<(), String> {
+        let peer = parse_node(raw, now_ms())?;
+        if &peer.sign != expected_sign || &peer.ygg != expected_ygg || peer.port != expected_port {
+            return Err("node record does not match the Yggdrasil peer and target port".into());
+        }
+        self.store_peer(raw)
+    }
+
     pub fn has_version(&self, id: &[u8; 16], version: u64) -> bool {
         self.objects
             .get(id)
@@ -199,7 +214,9 @@ impl P2pDb {
             if old.cid != cid {
                 let old_still_used = self.objects.values().any(|o| o.reference.cid == old.cid);
                 if !old_still_used {
-                    let _ = fs::remove_file(self.blocks_dir.join(format!("{}.block", to_hex(&old.cid))));
+                    let _ = fs::remove_file(
+                        self.blocks_dir.join(format!("{}.block", to_hex(&old.cid))),
+                    );
                 }
             }
         }
@@ -220,7 +237,10 @@ impl P2pDb {
             .filter(|r| r.stored_at > since)
             .collect();
         refs.sort_by(|a, b| a.stored_at.cmp(&b.stored_at).then_with(|| a.id.cmp(&b.id)));
-        refs.into_iter().skip(offset).take(limit.min(MAX_PAGE)).collect()
+        refs.into_iter()
+            .skip(offset)
+            .take(limit.min(MAX_PAGE))
+            .collect()
     }
 
     pub fn index_payload(&self, since: u64, offset: usize) -> Vec<u8> {
@@ -235,14 +255,23 @@ impl P2pDb {
 
     pub fn cursor(&self, base: &str, pushing: bool) -> SyncCursor {
         let cursors = if pushing { &self.push } else { &self.pull };
-        cursors
-            .get(base)
-            .cloned()
-            .unwrap_or(SyncCursor { since: 0, offset: 0 })
+        cursors.get(base).cloned().unwrap_or(SyncCursor {
+            since: 0,
+            offset: 0,
+        })
     }
 
-    pub fn set_cursor(&mut self, base: &str, pushing: bool, cursor: SyncCursor) -> std::io::Result<()> {
-        let cursors = if pushing { &mut self.push } else { &mut self.pull };
+    pub fn set_cursor(
+        &mut self,
+        base: &str,
+        pushing: bool,
+        cursor: SyncCursor,
+    ) -> std::io::Result<()> {
+        let cursors = if pushing {
+            &mut self.push
+        } else {
+            &mut self.pull
+        };
         cursors.insert(base.to_string(), cursor);
         self.save_cursors()
     }
@@ -260,7 +289,9 @@ impl P2pDb {
     fn load_objects(&mut self) -> std::io::Result<()> {
         for item in fs::read_dir(&self.blocks_dir)? {
             let item = item?;
-            if !item.file_type()?.is_file() || item.path().extension().map_or(true, |e| e != "block") {
+            if !item.file_type()?.is_file()
+                || item.path().extension().map_or(true, |e| e != "block")
+            {
                 continue;
             }
             let metadata = item.metadata()?;
@@ -268,7 +299,9 @@ impl P2pDb {
                 continue;
             }
             let raw = fs::read(item.path())?;
-            let Ok((id, version, cid)) = parse_block(&raw) else { continue };
+            let Ok((id, version, cid)) = parse_block(&raw) else {
+                continue;
+            };
             if item.file_name().to_string_lossy() != format!("{}.block", to_hex(&cid)) {
                 continue;
             }
@@ -278,13 +311,23 @@ impl P2pDb {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or_else(now_ms);
-            let candidate = ObjectRef { id, cid, version, stored_at };
+            let candidate = ObjectRef {
+                id,
+                cid,
+                version,
+                stored_at,
+            };
             let replace = self
                 .objects
                 .get(&id)
                 .map_or(true, |old| old.reference.version < version);
             if replace {
-                self.objects.insert(id, ObjectMeta { reference: candidate });
+                self.objects.insert(
+                    id,
+                    ObjectMeta {
+                        reference: candidate,
+                    },
+                );
             }
         }
         Ok(())
@@ -293,13 +336,17 @@ impl P2pDb {
     fn load_peers(&mut self) -> std::io::Result<()> {
         for item in fs::read_dir(&self.peers_dir)? {
             let item = item?;
-            if !item.file_type()?.is_file() || item.path().extension().map_or(true, |e| e != "scn") {
+            if !item.file_type()?.is_file() || item.path().extension().map_or(true, |e| e != "scn")
+            {
                 continue;
             }
             let raw = fs::read(item.path())?;
             if let Ok(peer) = parse_node(&raw, now_ms()) {
                 if peer.sign != self.sign_pub {
-                    let replace = self.peers.get(&peer.sign).map_or(true, |old| old.ts < peer.ts);
+                    let replace = self
+                        .peers
+                        .get(&peer.sign)
+                        .map_or(true, |old| old.ts < peer.ts);
                     if replace {
                         self.peers.insert(peer.sign, peer);
                     }
@@ -309,8 +356,14 @@ impl P2pDb {
         Ok(())
     }
 
+    pub fn refresh_peers(&mut self) -> std::io::Result<()> {
+        self.load_peers()
+    }
+
     fn load_cursors(&mut self) {
-        let Ok(raw) = fs::read(self.dir.join("sync.bin")) else { return };
+        let Ok(raw) = fs::read(self.dir.join("sync.bin")) else {
+            return;
+        };
         let mut r = Reader::new(&raw);
         if r.magic("SCP1").is_err() {
             return;
@@ -325,7 +378,10 @@ impl P2pDb {
             let Ok(offset) = r.u32() else { return };
             self.pull.insert(
                 String::from_utf8_lossy(&base).into_owned(),
-                SyncCursor { since, offset: offset as usize },
+                SyncCursor {
+                    since,
+                    offset: offset as usize,
+                },
             );
         }
         let Ok(n) = r.uv() else { return };
@@ -338,7 +394,10 @@ impl P2pDb {
             let Ok(offset) = r.u32() else { return };
             self.push.insert(
                 String::from_utf8_lossy(&base).into_owned(),
-                SyncCursor { since, offset: offset as usize },
+                SyncCursor {
+                    since,
+                    offset: offset as usize,
+                },
             );
         }
         if r.done().is_err() {
@@ -420,7 +479,9 @@ pub fn http_request(
         "{method} {path} HTTP/1.1\r\nHost: [{host}]:{port}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
-    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| e.to_string())?;
     stream.write_all(body).map_err(|e| e.to_string())?;
     let mut response = Vec::new();
     stream
@@ -431,7 +492,10 @@ pub fn http_request(
 }
 
 fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, String> {
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad HTTP headers")?;
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("bad HTTP headers")?;
     let headers = std::str::from_utf8(&raw[..end]).map_err(|_| "bad HTTP header text")?;
     let status = headers
         .lines()
@@ -440,12 +504,15 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, String> {
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or("bad HTTP status")?;
     let chunked = headers.lines().any(|l| {
-        l.to_ascii_lowercase()
-            .starts_with("transfer-encoding:")
+        l.to_ascii_lowercase().starts_with("transfer-encoding:")
             && l.to_ascii_lowercase().contains("chunked")
     });
     let body = &raw[end + 4..];
-    let body = if chunked { decode_chunked(body)? } else { body.to_vec() };
+    let body = if chunked {
+        decode_chunked(body)?
+    } else {
+        body.to_vec()
+    };
     Ok(HttpResponse { status, body })
 }
 
@@ -480,8 +547,12 @@ fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn parse_ygg_url(base: &str) -> Result<(Ipv6Addr, u16), String> {
-    let rest = base.strip_prefix("http://").ok_or("peer URL must use HTTP")?;
-    let rest = rest.strip_prefix('[').ok_or("peer URL must use a Yggdrasil IPv6 address")?;
+    let rest = base
+        .strip_prefix("http://")
+        .ok_or("peer URL must use HTTP")?;
+    let rest = rest
+        .strip_prefix('[')
+        .ok_or("peer URL must use a Yggdrasil IPv6 address")?;
     let end = rest.find(']').ok_or("bad peer URL")?;
     let host: Ipv6Addr = rest[..end].parse().map_err(|_| "bad peer IPv6 address")?;
     if !is_ygg(host.octets()) {
@@ -520,7 +591,13 @@ fn parse_node(raw: &[u8], now: u64) -> Result<NodeRecord, String> {
     {
         return Err("invalid or stale node record".into());
     }
-    Ok(NodeRecord { sign, ygg, port, ts, raw: raw.to_vec() })
+    Ok(NodeRecord {
+        sign,
+        ygg,
+        port,
+        ts,
+        raw: raw.to_vec(),
+    })
 }
 
 fn parse_block(raw: &[u8]) -> Result<([u8; 16], u64, [u8; 32]), String> {
@@ -607,6 +684,36 @@ fn is_ygg(addr: [u8; 16]) -> bool {
     addr[0] & 0xfe == 0x02
 }
 
+#[allow(dead_code)]
+pub fn ygg_address_for_key(public_key: &[u8; 32]) -> [u8; 16] {
+    let mut inverted = *public_key;
+    for byte in &mut inverted {
+        *byte = !*byte;
+    }
+
+    let mut ones = 0usize;
+    let mut found_zero = false;
+    let mut address = [0u8; 16];
+    address[0] = 0x02;
+    let mut output_bit = 0usize;
+    for bit_index in 0..256 {
+        let bit = (inverted[bit_index / 8] >> (7 - bit_index % 8)) & 1;
+        if !found_zero && bit == 1 {
+            ones += 1;
+        } else if !found_zero {
+            found_zero = true;
+        } else if output_bit < 112 {
+            if bit == 1 {
+                let bit_index = output_bit + 16;
+                address[bit_index / 8] |= 1 << (7 - bit_index % 8);
+            }
+            output_bit += 1;
+        }
+    }
+    address[1] = ones.min(255) as u8;
+    address
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -621,9 +728,8 @@ fn load_or_make_identity(path: &Path) -> std::io::Result<Vec<u8>> {
         }
     }
     let mut raw = vec![0u8; 64];
-    getrandom::getrandom(&mut raw).map_err(|e| {
-        std::io::Error::new(std::io::ErrorKind::Other, e.to_string())
-    })?;
+    getrandom::getrandom(&mut raw)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
     atomic_write(path, &raw)?;
     Ok(raw)
 }
@@ -631,7 +737,10 @@ fn load_or_make_identity(path: &Path) -> std::io::Result<Vec<u8>> {
 fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
     let temp = path.with_extension(format!("tmp-{}-{id}", std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     file.write_all(data)?;
     file.sync_all()?;
     fs::rename(&temp, path)?;
@@ -717,8 +826,47 @@ mod tests {
     }
 
     #[test]
+    fn discovered_peer_must_match_ygg_key_address_and_service_port() {
+        let dir = temp_dir();
+        let mut db = P2pDb::open(&dir, None, 7700, 10).unwrap();
+        let seed = [6; 32];
+        let sign = ed_pub(&seed);
+        let ygg = [0x02, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let mut w = Writer::new();
+        w.fixed(b"SCN1")
+            .fixed(&sign)
+            .fixed(&[1; 32])
+            .fixed(&ygg)
+            .u16(7700)
+            .u8(2)
+            .u64(now_ms());
+        let mut raw = w.into_vec();
+        raw.extend_from_slice(&ed_sign(&seed, &raw));
+
+        assert!(db.store_discovered_peer(&raw, &sign, &ygg, 7700).is_ok());
+        assert!(db
+            .store_discovered_peer(&raw, &[7; 32], &ygg, 7700)
+            .is_err());
+        assert!(db.store_discovered_peer(&raw, &sign, &ygg, 8090).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ygg_address_is_derived_from_peer_key() {
+        let address = ygg_address_for_key(&[0; 32]);
+        assert_eq!(address[0], 0x02);
+        assert_eq!(address[1], 255);
+        assert_eq!(&address[2..], &[0; 14]);
+        assert_eq!(
+            ygg_address_for_key(&[0xff; 32]),
+            [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
     fn chunked_http_response_is_decoded() {
-        let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+        let response =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
         let parsed = parse_http_response(response).unwrap();
         assert_eq!(parsed.status, 200);
         assert_eq!(parsed.body, b"abc");

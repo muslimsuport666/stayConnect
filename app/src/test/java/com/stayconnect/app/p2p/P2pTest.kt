@@ -62,7 +62,7 @@ class P2pTest {
         assertTrue(parsed.notary)
     }
 
-    /** Векторы для server/p2p_interop_test.go и проверка векторов, которые пишет Go. */
+    /** Векторы для межплатформенной проверки P2P-форматов. */
     @Test
     fun interopWithGo() {
         val dir = File(System.getProperty("user.dir"), "build").apply { mkdirs() }
@@ -93,7 +93,7 @@ class P2pTest {
         assertArrayEquals("from go".toByteArray(), opened)
     }
 
-    /** Клиентский пересчёт журнала совпадает с балансами нотариуса (server/p2p_interop_test.go). */
+    /** Клиентский пересчёт журнала совпадает с балансами нотариуса. */
     @Test
     fun ledgerReplayMatchesNotary() {
         val f = File(System.getProperty("user.dir"), "build/go-ledger.json")

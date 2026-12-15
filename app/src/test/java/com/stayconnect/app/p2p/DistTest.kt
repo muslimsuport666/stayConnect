@@ -86,7 +86,7 @@ class DistTest {
         assertEquals(listOf("60:9B:B4"), LibraryIndex.values(r, "mac_prefix"))
     }
 
-    /** Векторы для server/dist_interop_test.go и обратно. */
+    /** Векторы для межплатформенной проверки распределённого доступа. */
     @Test
     fun interopWithGo() {
         val dir = File(System.getProperty("user.dir"), "build").apply { mkdirs() }

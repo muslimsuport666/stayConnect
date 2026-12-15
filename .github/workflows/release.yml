@@ -107,9 +107,10 @@ jobs:
           gh release create "${{ steps.version.outputs.tag }}" \
             dist/stayconnect-server-linux-x86_64.tar.gz \
             dist/stayconnect-scserver-linux-x86_64 \
+            dist/stayconnect-sctracker-linux-x86_64 \
             dist/stayconnect-tcp-node-linux-x86_64 \
             "dist/stayconnect-android-${{ steps.version.outputs.name }}.apk" \
             --target "$GITHUB_SHA" \
             --title "stayConnect ${{ steps.version.outputs.name }}" \
-            --notes "Linux Rust server bundle (including auto-starting Yggdrasil tcp_node) and signed Android build from $GITHUB_SHA." \
+            --notes "Linux Rust server and Yggdrasil-NG tracker bundle, plus signed Android build from $GITHUB_SHA." \
             --latest
