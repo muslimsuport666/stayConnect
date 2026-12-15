@@ -27,6 +27,15 @@ pub fn ed_verify(pubk: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     vk.verify(msg, &Signature::from_bytes(&sg)).is_ok()
 }
 
+/// Check whether bytes encode a valid Ed25519 public key.
+pub fn ed_pub_valid(pubk: &[u8]) -> bool {
+    let pk: [u8; 32] = match pubk.try_into() {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    VerifyingKey::from_bytes(&pk).is_ok()
+}
+
 /// Подпись сообщения ключом нотариуса (seed 32 байта). Возвращает 64 байта.
 pub fn ed_sign(seed: &[u8; 32], msg: &[u8]) -> [u8; 64] {
     SigningKey::from_bytes(seed).sign(msg).to_bytes()

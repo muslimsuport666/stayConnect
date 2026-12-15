@@ -81,17 +81,22 @@ S64 notarySig
 | 5 PURCHASE | `I16 recordId  K32 buyerBox  K32 publisher  bytes nonce` | только подтверждённые записи; цена переходит от покупателя публикатору |
 | 6 REFUND | `u64 purchaseSeq  bytes nonce` | покупатель, в течение 24 ч; цена возвращается; 3 возврата от разных устройств — запись снимается с продажи |
 | 8 ADMIN | `K32 target  u8 op (1 назначить, 0 снять)  str note  bytes nonce` | только администратор; назначать можно подтверждённого участника; администраторов из `SC_ADMIN_KEYS` журналом не снять |
+| 9 ADMIN_KEYS | `u32 epoch  K32 groupSign  K32 groupBox  uv n × bytes envelope  bytes vault  bytes nonce  bytes proof  uv m × H32 commitment  bytes leave` | при создании actor=groupSign, proof=`K32 bootstrapAdmin ‖ S64(bootstrapAdmin, "SCGEN1"‖groupSign‖groupBox)`; далее actor — прежний groupSign и epoch увеличивается на 1; состав скрыт commitment-ами |
+| 10 LIB_KEYS | `u32 epoch  K32 box  uv n × bytes envelope  bytes vault  bytes nonce` | только текущий groupSign; epoch увеличивается на 1 |
+| 11 NOTARY_NODES | `uv n × (str id  str http  str raft  K32 sign)  bytes nonce` | только текущий groupSign; 1–15 узлов с уникальными id и ключами |
 | 12 USE | `u64 accessSeq  bytes nonce` | только получатель доступа NEARBY, один раз, в течение 24 ч; автору — новые баллы (с дневным пределом) |
 | 13 NEARBY | `I16 recordId  K32 buyerBox  K32 publisher  bytes nonce` | бесплатный доступ к сети рядом (телефон видит её BSSID); не к своей записи; дневной предел; квитанция для хранителей действует 90 мин |
 | 14 MEMBER_BUY | `bytes nonce  [K32 получатель]` | обычный доступ (полный каталог) навсегда — себе или другому активному участнику без доступа; платит отправитель, цена сгорает — перевод на нулевой ключ |
 | 15 MEMBER_SET | `K32 target  u8 on  bytes nonce` | только ключ группы администраторов: выдать или забрать обычный доступ |
-| 9 ADMIN_KEYS (с 5.0) | … `bytes proof  uv m × H32 commitment  bytes leave` | состав — скрытые отпечатки `SHA-256("SCADMC1"‖K32‖r)`; новый должен содержать все прежние, кроме не более одного — того, кто ушёл: `leave = K32 ‖ r ‖ Ed25519(K32, "SCLEAVE1"‖u32 epoch)` |
 | 16 REPORT | `I16 recordId  bytes nonce` | пароль не подошёл: одна жалоба с устройства на версию записи, не автор и не с его устройства, нужен обычный доступ; `SC_REPORTS_TO_STALE` жалоб — запись снята |
 | 17 REPLACE | `I16 old  I16 new  bytes nonce` | new — своя запись участника; разрешено, если старая не прошла проверку/снята или это устройство на неё пожаловалось; старая получает состояние «заменена» сразу (если была снята) или когда new подтвердят |
 | 18 OCR_SERVED | `K32 node  H32 sha256(снимок)  bytes nonce` | участник подтверждает, что узел распознал его снимок: узлу новые баллы; один снимок — одна оплата; узел — другое подтверждённое устройство; дневной предел на участника |
 | 7 GRANT | `K32 to  u32 amount  str memo  bytes nonce` | только администратор (`SC_ADMIN_KEYS`, проверяет лидер в Prepare); выпуск 1–1 000 000 баллов подтверждённому участнику |
 
 Записи TICKET и PURCHASE — это квитанции: хранитель выдаёт свою долю только по ним.
+При ротации ADMIN_KEYS новый состав обязан сохранить прежние commitment-ы, кроме максимум одного. Удаление требует
+`leave = K32 member ‖ K32 secret ‖ S64(member, "SCLEAVE1"‖u32 epoch)`; сервер проверяет подпись и
+`SHA-256("SCADMC1"‖member‖secret)` для удаляемого commitment-а.
 
 ## HTTP
 

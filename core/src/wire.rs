@@ -12,6 +12,9 @@ pub mod tx {
     pub const REFUND: u32 = 6;
     pub const GRANT: u32 = 7;
     pub const ADMIN: u32 = 8;
+    pub const ADMIN_KEYS: u32 = 9;
+    pub const LIB_KEYS: u32 = 10;
+    pub const NOTARY_NODES: u32 = 11;
     pub const USE: u32 = 12;
     pub const NEARBY: u32 = 13;
     pub const MEMBER_BUY: u32 = 14;
@@ -53,7 +56,12 @@ pub fn parse_tx_request(req: &[u8]) -> BinResult<TxRequest> {
     let sig = r.fixed(64)?;
     r.bytes(48 * 1024)?; // вложение (аттестация) — в доверительном режиме игнорируем
     r.done()?;
-    Ok(TxRequest { ty, actor, body, sig })
+    Ok(TxRequest {
+        ty,
+        actor,
+        body,
+        sig,
+    })
 }
 
 /// Запись журнала нотариуса (SCL1) — разобранные поля.
@@ -76,7 +84,11 @@ impl Entry {
     /// Проверить подпись нотариуса записи ключом pub (подписано всё, кроме последних 64 байт).
     pub fn notary_valid(&self, pubkey: &[u8]) -> bool {
         self.raw.len() > 64
-            && crypto::ed_verify(pubkey, &self.raw[..self.raw.len() - 64], &self.raw[self.raw.len() - 64..])
+            && crypto::ed_verify(
+                pubkey,
+                &self.raw[..self.raw.len() - 64],
+                &self.raw[self.raw.len() - 64..],
+            )
     }
 }
 

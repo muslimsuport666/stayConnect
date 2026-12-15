@@ -108,6 +108,10 @@ struct Purch {
 
 struct GroupSt {
     sign: String,
+    box_key: [u8; 32],
+    epoch: u32,
+    commitments: Vec<[u8; 32]>,
+    lib_epoch: u32,
 }
 
 pub struct Engine {
@@ -129,8 +133,8 @@ pub struct Engine {
     last_seq: u64,
     ledger: Vec<Vec<u8>>, // по индексу seq-1: для идемпотентной покупки
     cur_transfers: Vec<Transfer>,
-    current_term: u64,                          // текущий срок полномочий нотариуса
-    term_notaries: HashMap<u64, [u8; 32]>,      // срок -> кто нотариус (из выборов)
+    current_term: u64,                     // текущий срок полномочий нотариуса
+    term_notaries: HashMap<u64, [u8; 32]>, // срок -> кто нотариус (из выборов)
 }
 
 fn zero32() -> [u8; 32] {
@@ -231,7 +235,10 @@ impl Engine {
         if seq == 0 {
             return None;
         }
-        self.ledger.get((seq - 1) as usize).filter(|e| !e.is_empty()).cloned()
+        self.ledger
+            .get((seq - 1) as usize)
+            .filter(|e| !e.is_empty())
+            .cloned()
     }
 
     /// Баланс ключа (hex) по текущему состоянию журнала.
@@ -325,7 +332,13 @@ impl Engine {
         }
         self.cur_transfers.clear();
         let actor_hex = to_hex(&entry.actor);
-        self.apply_tx(entry.ty, &actor_hex, &entry.body, entry.ts as i64, entry.seq)?;
+        self.apply_tx(
+            entry.ty,
+            &actor_hex,
+            &entry.body,
+            entry.ts as i64,
+            entry.seq,
+        )?;
         self.head = entry.hash();
         self.last_seq = entry.seq;
         self.ledger.push(raw.to_vec());
@@ -434,6 +447,230 @@ impl Engine {
             to: to.to_vec(),
             amount: amount as u64,
         });
+        Ok(())
+    }
+
+    fn apply_admin_keys(&mut self, actor_hex: &str, body: &[u8]) -> Result<(), Reject> {
+        let mut r = Reader::new(body);
+        let epoch = u32::try_from(r.u32()?).map_err(|_| reject(400, "bad admin epoch"))?;
+        let sign: [u8; 32] = r
+            .fixed(32)?
+            .try_into()
+            .map_err(|_| reject(400, "bad admin signing key"))?;
+        let box_key: [u8; 32] = r
+            .fixed(32)?
+            .try_into()
+            .map_err(|_| reject(400, "bad admin encryption key"))?;
+        let envelope_count = r.uv()?;
+        if envelope_count > 256 {
+            return Err(reject(400, "too many admin key envelopes"));
+        }
+        for _ in 0..envelope_count {
+            if r.bytes(4096)?.is_empty() {
+                return Err(reject(400, "empty admin key envelope"));
+            }
+        }
+        let vault = r.bytes(64 * 1024)?;
+        let nonce = r.bytes(64)?;
+        let proof = r.bytes(96)?;
+        let commitment_count = r.uv()?;
+        if commitment_count == 0 || commitment_count > 256 {
+            return Err(reject(400, "invalid admin commitment count"));
+        }
+        let mut commitments = Vec::with_capacity(commitment_count as usize);
+        for _ in 0..commitment_count {
+            commitments.push(
+                r.fixed(32)?
+                    .try_into()
+                    .map_err(|_| reject(400, "bad admin commitment"))?,
+            );
+        }
+        let leave = r.bytes(128)?;
+        r.done()?;
+
+        if epoch == 0
+            || sign == [0; 32]
+            || box_key == [0; 32]
+            || vault.is_empty()
+            || envelope_count as usize != commitments.len()
+            || !crypto::ed_pub_valid(&sign)
+        {
+            return Err(reject(400, "invalid admin key set"));
+        }
+        let unique: HashSet<[u8; 32]> = commitments.iter().copied().collect();
+        if unique.len() != commitments.len() || commitments.iter().any(|key| *key == [0; 32]) {
+            return Err(reject(400, "duplicate or empty admin commitment"));
+        }
+
+        let sign_hex = to_hex(&sign);
+        let lib_epoch = match &self.group {
+            None => {
+                if epoch != 1 || actor_hex != sign_hex || !leave.is_empty() || proof.len() != 96 {
+                    return Err(reject(409, "invalid initial admin group"));
+                }
+                let bootstrap_admin = &proof[..32];
+                let bootstrap_hex = to_hex(bootstrap_admin);
+                if !self.is_admin(&bootstrap_hex) {
+                    return Err(reject(
+                        403,
+                        "admin group must be created by a bootstrap administrator",
+                    ));
+                }
+                self.active_actor_device(&bootstrap_hex)?;
+                let mut message = b"SCGEN1".to_vec();
+                message.extend_from_slice(&sign);
+                message.extend_from_slice(&box_key);
+                if !crypto::ed_verify(bootstrap_admin, &message, &proof[32..]) {
+                    return Err(reject(401, "invalid admin group creation proof"));
+                }
+                0
+            }
+            Some(current) => {
+                if actor_hex != current.sign {
+                    return Err(reject(
+                        403,
+                        "admin group update must be signed by the current group",
+                    ));
+                }
+                if epoch != current.epoch.saturating_add(1)
+                    || sign_hex == current.sign
+                    || box_key == current.box_key
+                    || !proof.is_empty()
+                {
+                    return Err(reject(409, "invalid admin group rotation"));
+                }
+
+                let removed: Vec<[u8; 32]> = current
+                    .commitments
+                    .iter()
+                    .filter(|old| !unique.contains(*old))
+                    .copied()
+                    .collect();
+                if removed.len() > 1 {
+                    return Err(reject(403, "an admin may only remove themselves"));
+                }
+                if leave.is_empty() {
+                    if !removed.is_empty() {
+                        return Err(reject(403, "admin removal requires a signed leave proof"));
+                    }
+                } else {
+                    if leave.len() != 128 || removed.len() != 1 {
+                        return Err(reject(400, "invalid admin leave proof"));
+                    }
+                    let member = &leave[..32];
+                    let secret = &leave[32..64];
+                    let signature = &leave[64..];
+                    let mut commitment = b"SCADMC1".to_vec();
+                    commitment.extend_from_slice(member);
+                    commitment.extend_from_slice(secret);
+                    if crypto::sha256(&commitment) != removed[0] {
+                        return Err(reject(403, "leave proof does not match removed admin"));
+                    }
+                    let mut message = b"SCLEAVE1".to_vec();
+                    message.extend_from_slice(&epoch.to_be_bytes());
+                    if !crypto::ed_verify(member, &message, signature) {
+                        return Err(reject(401, "invalid admin leave signature"));
+                    }
+                }
+                current.lib_epoch
+            }
+        };
+
+        self.use_nonce(actor_hex, &nonce)?;
+        self.group = Some(GroupSt {
+            sign: sign_hex,
+            box_key,
+            epoch,
+            commitments,
+            lib_epoch,
+        });
+        Ok(())
+    }
+
+    fn apply_lib_keys(&mut self, actor_hex: &str, body: &[u8]) -> Result<(), Reject> {
+        let mut r = Reader::new(body);
+        let epoch = u32::try_from(r.u32()?).map_err(|_| reject(400, "bad library key epoch"))?;
+        let box_key: [u8; 32] = r
+            .fixed(32)?
+            .try_into()
+            .map_err(|_| reject(400, "bad library encryption key"))?;
+        let envelope_count = r.uv()?;
+        if envelope_count > 4096 {
+            return Err(reject(400, "too many library key envelopes"));
+        }
+        for _ in 0..envelope_count {
+            if r.bytes(4096)?.is_empty() {
+                return Err(reject(400, "empty library key envelope"));
+            }
+        }
+        if r.bytes(256 * 1024)?.is_empty() {
+            return Err(reject(400, "empty library key vault"));
+        }
+        let nonce = r.bytes(64)?;
+        r.done()?;
+        if epoch == 0 || box_key == [0; 32] {
+            return Err(reject(400, "invalid library key set"));
+        }
+
+        let Some(group) = self.group.as_ref() else {
+            return Err(reject(403, "admin group must be initialized first"));
+        };
+        if actor_hex != group.sign {
+            return Err(reject(
+                403,
+                "library key update must be signed by the admin group",
+            ));
+        }
+        if epoch != group.lib_epoch.saturating_add(1) {
+            return Err(reject(409, "library key epoch must increase by one"));
+        }
+        self.use_nonce(actor_hex, &nonce)?;
+        self.group
+            .as_mut()
+            .ok_or_else(|| reject(409, "admin group disappeared"))?
+            .lib_epoch = epoch;
+        Ok(())
+    }
+
+    fn apply_notary_nodes(&mut self, actor_hex: &str, body: &[u8]) -> Result<(), Reject> {
+        let Some(group) = self.group.as_ref() else {
+            return Err(reject(403, "admin group must be initialized first"));
+        };
+        if actor_hex != group.sign {
+            return Err(reject(
+                403,
+                "notary nodes must be changed by the admin group",
+            ));
+        }
+
+        let mut r = Reader::new(body);
+        let count = r.uv()?;
+        if count == 0 || count > 15 {
+            return Err(reject(400, "invalid notary node count"));
+        }
+        let mut ids = HashSet::new();
+        let mut signers = HashSet::new();
+        for _ in 0..count {
+            let id = String::from_utf8(r.bytes(64)?)
+                .map_err(|_| reject(400, "invalid notary node id"))?;
+            let http = String::from_utf8(r.bytes(256)?)
+                .map_err(|_| reject(400, "invalid notary HTTP address"))?;
+            let raft = String::from_utf8(r.bytes(256)?)
+                .map_err(|_| reject(400, "invalid notary Raft address"))?;
+            let sign = r.fixed(32)?;
+            if id.is_empty()
+                || http.is_empty()
+                || raft.is_empty()
+                || !crypto::ed_pub_valid(&sign)
+                || !ids.insert(id)
+                || !signers.insert(to_hex(&sign))
+            {
+                return Err(reject(400, "invalid or duplicate notary node"));
+            }
+        }
+        let nonce = r.bytes(64)?;
+        r.done()?;
+        self.use_nonce(actor_hex, &nonce)?;
         Ok(())
     }
 
@@ -549,7 +786,11 @@ impl Engine {
                 let nonce = r.bytes(64)?;
                 self.use_nonce(actor_hex, &nonce)?;
                 let dev = self.active_actor_device(actor_hex)?;
-                let member = self.accounts.get(actor_hex).map(|a| a.member).unwrap_or(false);
+                let member = self
+                    .accounts
+                    .get(actor_hex)
+                    .map(|a| a.member)
+                    .unwrap_or(false);
                 if !member && !OPEN_PASSWORDS {
                     return Err(reject(403, "password is available only with full access"));
                 }
@@ -627,17 +868,18 @@ impl Engine {
                 let nonce = r.bytes(64)?;
                 self.use_nonce(actor_hex, &nonce)?;
                 self.active_actor_device(actor_hex)?;
-                let (mstate, holder, mtseq, mexp, mpublisher, mreplaces) = match self.market.get(&record_id) {
-                    None => return Err(reject(409, "no active verification ticket")),
-                    Some(m) => (
-                        m.state,
-                        m.ticket_holder.clone(),
-                        m.ticket_seq,
-                        m.ticket_exp,
-                        m.publisher.clone(),
-                        m.replaces.clone(),
-                    ),
-                };
+                let (mstate, holder, mtseq, mexp, mpublisher, mreplaces) =
+                    match self.market.get(&record_id) {
+                        None => return Err(reject(409, "no active verification ticket")),
+                        Some(m) => (
+                            m.state,
+                            m.ticket_holder.clone(),
+                            m.ticket_seq,
+                            m.ticket_exp,
+                            m.publisher.clone(),
+                            m.replaces.clone(),
+                        ),
+                    };
                 if mstate != TICKETED || holder != actor_hex || mtseq != ticket_seq {
                     return Err(reject(409, "no active verification ticket"));
                 }
@@ -653,7 +895,11 @@ impl Engine {
                             }
                         }
                     }
-                    self.move_pts(&zero32(), &crate::binfmt::from_hex(&mpublisher), PUBLISH_REWARD)?;
+                    self.move_pts(
+                        &zero32(),
+                        &crate::binfmt::from_hex(&mpublisher),
+                        PUBLISH_REWARD,
+                    )?;
                     self.move_pts(&zero32(), &actor_bytes, CONFIRM_REWARD)?;
                 } else {
                     self.market.get_mut(&record_id).unwrap().state = FAILED;
@@ -734,7 +980,10 @@ impl Engine {
                 } else {
                     // Снять из админов можно только самого себя.
                     if target_hex != actor_hex {
-                        return Err(reject(403, "you can remove only yourself from administrators"));
+                        return Err(reject(
+                            403,
+                            "you can remove only yourself from administrators",
+                        ));
                     }
                     if target_hex == self.admin_key_hex {
                         return Err(reject(409, "the bootstrap administrator cannot step down"));
@@ -744,6 +993,10 @@ impl Engine {
                     }
                 }
             }
+
+            tx::ADMIN_KEYS => self.apply_admin_keys(actor_hex, body)?,
+            tx::LIB_KEYS => self.apply_lib_keys(actor_hex, body)?,
+            tx::NOTARY_NODES => self.apply_notary_nodes(actor_hex, body)?,
 
             tx::REFUND => {
                 let mut r = Reader::new(body);
@@ -798,7 +1051,14 @@ impl Engine {
         Ok(None)
     }
 
-    fn apply_nearby(&mut self, ty: u32, actor_hex: &str, body: &[u8], now: i64, seq: u64) -> Result<(), Reject> {
+    fn apply_nearby(
+        &mut self,
+        ty: u32,
+        actor_hex: &str,
+        body: &[u8],
+        now: i64,
+        seq: u64,
+    ) -> Result<(), Reject> {
         let d = day(now);
         if ty == tx::NEARBY {
             let mut r = Reader::new(body);
@@ -808,7 +1068,11 @@ impl Engine {
             let nonce = r.bytes(64)?;
             self.use_nonce(actor_hex, &nonce)?;
             let dev = self.active_actor_device(actor_hex)?;
-            let member = self.accounts.get(actor_hex).map(|a| a.member).unwrap_or(false);
+            let member = self
+                .accounts
+                .get(actor_hex)
+                .map(|a| a.member)
+                .unwrap_or(false);
             if !member && !OPEN_PASSWORDS {
                 return Err(reject(403, "password is available only with full access"));
             }
@@ -836,7 +1100,11 @@ impl Engine {
                     a.access_day = d;
                     a.accesses = 0;
                 }
-                let mut limit = if ACCESS_PER_DAY <= 0 { 100 } else { ACCESS_PER_DAY };
+                let mut limit = if ACCESS_PER_DAY <= 0 {
+                    100
+                } else {
+                    ACCESS_PER_DAY
+                };
                 if a.member {
                     limit *= 5;
                 }
@@ -864,17 +1132,18 @@ impl Engine {
             let nonce = r.bytes(64)?;
             self.use_nonce(actor_hex, &nonce)?;
             let dev = self.active_actor_device(actor_hex)?;
-            let (buyer, access, used, pts, publisher, record_id) = match self.purchases.get(&seq_ref) {
-                None => return Err(reject(404, "access not found")),
-                Some(p) => (
-                    p.buyer.clone(),
-                    p.access,
-                    p.used,
-                    p.ts,
-                    p.publisher.clone(),
-                    p.record_id.clone(),
-                ),
-            };
+            let (buyer, access, used, pts, publisher, record_id) =
+                match self.purchases.get(&seq_ref) {
+                    None => return Err(reject(404, "access not found")),
+                    Some(p) => (
+                        p.buyer.clone(),
+                        p.access,
+                        p.used,
+                        p.ts,
+                        p.publisher.clone(),
+                        p.record_id.clone(),
+                    ),
+                };
             if !access || buyer != actor_hex {
                 return Err(reject(404, "access not found"));
             }
@@ -921,7 +1190,11 @@ impl Engine {
                     p.reward_day = d.clone();
                     p.rewards = 0;
                 }
-                let limit = if USE_REWARDS_PER_DAY <= 0 { 100 } else { USE_REWARDS_PER_DAY };
+                let limit = if USE_REWARDS_PER_DAY <= 0 {
+                    100
+                } else {
+                    USE_REWARDS_PER_DAY
+                };
                 if p.rewards >= limit {
                     return Ok(());
                 }
@@ -955,7 +1228,11 @@ impl Engine {
             return Err(reject(403, "this is your own record: update it instead"));
         }
         if ty == tx::REPORT {
-            let member = self.accounts.get(actor_hex).map(|a| a.member).unwrap_or(false);
+            let member = self
+                .accounts
+                .get(actor_hex)
+                .map(|a| a.member)
+                .unwrap_or(false);
             if !member && !OPEN_PASSWORDS {
                 return Err(reject(403, "password is available only with full access"));
             }
@@ -969,7 +1246,11 @@ impl Engine {
             }
             let m = self.market.get_mut(&old_id).unwrap();
             m.reports.push(dev);
-            let limit = if REPORTS_TO_STALE == 0 { 2 } else { REPORTS_TO_STALE };
+            let limit = if REPORTS_TO_STALE == 0 {
+                2
+            } else {
+                REPORTS_TO_STALE
+            };
             if m.reports.len() >= limit && m.state != FAILED {
                 m.state = STALE;
             }
@@ -979,7 +1260,10 @@ impl Engine {
                 return Err(reject(403, "the new record must be published by you"));
             }
             if !(ostate == FAILED || ostate == STALE || oreported) {
-                return Err(reject(403, "report that the old password does not work first"));
+                return Err(reject(
+                    403,
+                    "report that the old password does not work first",
+                ));
             }
             self.market.get_mut(&new_id).unwrap().replaces = old_id.clone();
             let m = self.market.get_mut(&old_id).unwrap();
@@ -999,11 +1283,19 @@ impl Engine {
         self.use_nonce(actor_hex, &nonce)?;
         let dev = self.active_actor_device(actor_hex)?;
         let (ndisabled, ndevice) = match self.accounts.get(&node) {
-            None => return Err(reject(403, "the node must be another confirmed participant")),
+            None => {
+                return Err(reject(
+                    403,
+                    "the node must be another confirmed participant",
+                ))
+            }
             Some(n) => (n.disabled, n.device.clone()),
         };
         if ndisabled || node == actor_hex || ndevice == dev {
-            return Err(reject(403, "the node must be another confirmed participant"));
+            return Err(reject(
+                403,
+                "the node must be another confirmed participant",
+            ));
         }
         let once = format!("{}:ocr{}{}", node, actor_hex, to_hex(&img));
         if !self.nonces.insert(once) {
@@ -1016,7 +1308,11 @@ impl Engine {
                 a.ocr_day = d;
                 a.ocrs = 0;
             }
-            let limit = if OCR_REWARDS_PER_DAY <= 0 { 50 } else { OCR_REWARDS_PER_DAY };
+            let limit = if OCR_REWARDS_PER_DAY <= 0 {
+                50
+            } else {
+                OCR_REWARDS_PER_DAY
+            };
             if a.ocrs >= limit {
                 return Err(reject(429, "daily limit of paid recognitions reached"));
             }
@@ -1046,7 +1342,10 @@ impl Engine {
             self.accounts.get(actor_hex).map(|a| a.balance).unwrap_or(0)
         };
         let target_member = if target == actor_hex {
-            self.accounts.get(actor_hex).map(|a| a.member).unwrap_or(false)
+            self.accounts
+                .get(actor_hex)
+                .map(|a| a.member)
+                .unwrap_or(false)
         } else {
             match self.accounts.get(&target) {
                 Some(d) if !d.disabled => d.member,
@@ -1074,7 +1373,11 @@ impl Engine {
     }
 
     fn apply_member_set(&mut self, actor_hex: &str, body: &[u8]) -> Result<(), Reject> {
-        let is_group = self.group.as_ref().map(|g| g.sign == actor_hex).unwrap_or(false);
+        let is_group = self
+            .group
+            .as_ref()
+            .map(|g| g.sign == actor_hex)
+            .unwrap_or(false);
         if !is_group && actor_hex != self.admin_key_hex {
             return Err(reject(403, "must be signed by the admin key"));
         }
