@@ -10,8 +10,23 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// Проверяет, что байты образуют допустимый ненулевой публичный ключ Ed25519.
+pub fn ed_pub_valid(pubk: &[u8]) -> bool {
+    let pk: [u8; 32] = match pubk.try_into() {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    match VerifyingKey::from_bytes(&pk) {
+        Ok(vk) => !vk.is_weak(),
+        Err(_) => false,
+    }
+}
+
 /// Проверка подписи Ed25519: pubk(32) над msg подписью sig(64).
 pub fn ed_verify(pubk: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    if !ed_pub_valid(pubk) {
+        return false;
+    }
     let pk: [u8; 32] = match pubk.try_into() {
         Ok(v) => v,
         Err(_) => return false,
@@ -24,7 +39,7 @@ pub fn ed_verify(pubk: &[u8], msg: &[u8], sig: &[u8]) -> bool {
         Ok(v) => v,
         Err(_) => return false,
     };
-    vk.verify(msg, &Signature::from_bytes(&sg)).is_ok()
+    vk.verify_strict(msg, &Signature::from_bytes(&sg)).is_ok()
 }
 
 /// Check whether bytes encode a valid Ed25519 public key.

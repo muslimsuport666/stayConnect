@@ -29,6 +29,16 @@ fn register_body(box_: &[u8; 32], device: &[u8; 32], nonce: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn weak_ed25519_public_key_is_rejected() {
+    // Identity point: compressed Edwards encoding (1, 0, ..., 0).
+    let mut weak = [0u8; 32];
+    weak[0] = 1;
+
+    assert!(!crypto::ed_pub_valid(&weak));
+    assert!(!crypto::ed_verify(&weak, b"any message", &[0u8; 64]));
+}
+
+#[test]
 fn actor_message_vector() {
     // "SCQ1" ‖ u8 type ‖ K32 actor ‖ uv(len) ‖ body
     let actor = [0xabu8; 32];
