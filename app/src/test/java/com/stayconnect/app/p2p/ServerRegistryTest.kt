@@ -17,4 +17,28 @@ class ServerRegistryTest {
     fun bootstrapIsYggdrasil() {
         assertTrue(ServerRegistry.BOOTSTRAP.all { P2pClient.isYggUrl(it) })
     }
+
+    @Test
+    fun switchesAwayFromOfflineRegisteredNetwork() {
+        val offline = ServerNetwork("offline", listOf(
+            ServerEntity("http://offline", "offline", ServerRegistry.SOURCE_MANUAL)
+        ))
+        val live = ServerNetwork("live", listOf(
+            ServerEntity("http://live", "live", ServerRegistry.SOURCE_CLUSTER, lastOk = 1, lastTry = 1)
+        ))
+
+        assertEquals("live", ServerRegistry.selectActiveNetwork(listOf(offline, live), "offline"))
+    }
+
+    @Test
+    fun keepsLiveCurrentNetwork() {
+        val current = ServerNetwork("current", listOf(
+            ServerEntity("http://current", "current", ServerRegistry.SOURCE_MANUAL, lastOk = 1, lastTry = 1)
+        ))
+        val live = ServerNetwork("live", listOf(
+            ServerEntity("http://live", "live", ServerRegistry.SOURCE_CLUSTER, lastOk = 1, lastTry = 1)
+        ))
+
+        assertEquals("current", ServerRegistry.selectActiveNetwork(listOf(current, live), "current"))
+    }
 }

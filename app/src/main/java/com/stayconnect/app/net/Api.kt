@@ -75,7 +75,25 @@ class Api(private val settings: Settings, private val identity: () -> Identity) 
     private suspend fun call(
         method: String, path: String, body: ByteArray? = null, contentType: String = "application/json",
         extraHeaders: Map<String, String> = emptyMap(),
-    ): String = String(callAt(settings.serverUrl, method, path, body, contentType, extraHeaders))
+    ): String {
+        val servers = Graph.servers.activeServers().ifEmpty { listOf(settings.serverUrl).filter { it.isNotBlank() } }
+        var last: Exception? = null
+        for (base in servers) {
+            try {
+                val result = String(callAt(base, method, path, body, contentType, extraHeaders))
+                Graph.servers.report(base, true)
+                return result
+            } catch (e: ApiException) {
+                if (e.code != 502 && e.code != 503 && e.code != 504) throw e
+                Graph.servers.report(base, false)
+                last = e
+            } catch (e: java.io.IOException) {
+                Graph.servers.report(base, false)
+                last = e
+            }
+        }
+        throw last ?: ApiException(0, str(R.string.s_05b25543))
+    }
 
     /** Подписанный запрос к любому серверу (библиотека, администрирование). */
     suspend fun callAt(

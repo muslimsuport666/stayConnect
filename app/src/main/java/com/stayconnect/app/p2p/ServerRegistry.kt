@@ -47,8 +47,10 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
     suspend fun activeServers(): List<String> {
         val active = activeNotary
         val list = dao.servers().filter { it.enabled && !it.keyChanged && (active == null || it.notaryKey == active) }
-        return list.sortedWith(compareBy<ServerEntity> { !it.online }.thenBy { it.failures }.thenBy { if (it.rttMs > 0) it.rttMs else Int.MAX_VALUE })
+        val urls = list.sortedWith(compareBy<ServerEntity> { !it.online }.thenBy { it.failures }.thenBy { if (it.rttMs > 0) it.rttMs else Int.MAX_VALUE })
             .map { it.url }
+        settings.serverUrl = urls.firstOrNull().orEmpty()
+        return urls
     }
 
     /** Все рабочие серверы любых сетей — для обмена каталогом и узлами. */
@@ -139,13 +141,9 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
     suspend fun chooseActiveIfNeeded(): String? {
         val nets = networks()
         val current = activeNotary
-        if (current != null && nets.any { it.notaryKey == current && it.online > 0 }) return current
-        if (current != null && settings.registeredNotaries.any { it.startsWith("$current|") }) return current // своя сеть временно недоступна — не уходим
-        val best = nets.filter { it.online > 0 }.maxWithOrNull(
-            compareBy<ServerNetwork> { n -> n.servers.any { it.source == SOURCE_DEFAULT || it.source == SOURCE_MANUAL } }.thenBy { it.online }
-        ) ?: return current
-        activate(best.notaryKey)
-        return best.notaryKey
+        val selected = selectActiveNetwork(nets, current)
+        if (selected != null && selected != current) activate(selected)
+        return selected
     }
 
     suspend fun activate(notaryKey: String) {
@@ -156,6 +154,14 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
     }
 
     companion object {
+        /** Keep an online current network; switch immediately when it has no reachable servers. */
+        fun selectActiveNetwork(nets: List<ServerNetwork>, current: String?): String? {
+            if (current != null && nets.any { it.notaryKey == current && it.online > 0 }) return current
+            return nets.filter { it.online > 0 }.maxWithOrNull(
+                compareBy<ServerNetwork> { n -> n.servers.any { it.source == SOURCE_DEFAULT || it.source == SOURCE_MANUAL } }.thenBy { it.online }
+            )?.notaryKey ?: current
+        }
+
         /** «200:1::1», «[200:1::1]:9000», «http://[…]:8080/» → http://[…]:порт без «/» в конце. */
         fun normalizeUrl(url: String): String {
         var u = url.trim().trimEnd('/')
