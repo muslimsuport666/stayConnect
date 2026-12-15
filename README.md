@@ -92,7 +92,7 @@ Android-приложение (Kotlin + Compose) и сервер для сбор�
 «Нотариус (своя сеть)»** (только полный режим). Телефон генерирует свой ключ нотариуса и начинает сам
 подписывать записи журнала (упрощённый движок внутри приложения — `p2p/NotaryEngine.kt`, те же правила и
 форматы, что у сервера `core/src/notary.rs`). Это самостоятельная сеть, не primary/replica-кластер ПК-серверов:
-для одной общей учётной базы на нескольких серверах настройте primary и read-only реплики по
+для одной общей учётной базы на нескольких ПК-серверах используйте Raft-кворум по
 [руководству Linux-сервера](./docs/server-linux.md). В телефонном режиме база распределяется обычным обменом
 p2p: журнал целиком и блоки лежат на каждом узле.
 
@@ -138,8 +138,8 @@ p2p: журнал целиком и блоки лежат на каждом уз
   `SC_HOST=0.0.0.0` — слушать локальную сеть, чтобы подключаться
   с телефона по WiFi (в приложении: Профиль → «Add server» → `http://<ip-пк>:8090` → «Use»). Для LAN откройте
   порт: `sudo ufw allow from 192.168.0.0/16 to any port 8090 proto tcp`. Rust-сервер пока не реализует
-  хранение долей `/share` и `/release`, кластер/Raft и аппаратную аттестацию.
-  Собрать: `cd core && cargo build --release --bin scserver`.
+  хранение долей `/share` и `/release` и аппаратную аттестацию. Серверный журнал поддерживает Raft-кворум.
+  Собрать: `cd core && cargo build --release --features ygg-ng-tracker,server-quorum --bin scserver`.
 
 **Выборы нотариуса (с 6.2).** Переключатель «Нотариус по выборам» (Профиль → «Узел хранения», полный режим).
 Он включает постоянную P2P-ноду; журнал ведёт только выбранный участник.
@@ -324,7 +324,7 @@ Rust MVP хранит объекты по хешам и синхронизиру
 
 ```bash
 ./gradlew testDebugUnitTest    # тесты Android
-cd core && cargo test --features ygg-ng-tracker # тесты Rust-ядра, сервера и трекера
+cd core && cargo test --features ygg-ng-tracker,server-quorum # Rust-ядро, 3-узловой quorum и трекер
 ./scripts/build-server-linux.sh # Linux x86_64 сервер, трекер и tcp_node
 ./scripts/build-core.sh        # пересобрать libsccore.so (Rust-ядро) под Android
 ./scripts/build-ygg.sh         # пересобрать tcp_node под Android из ~/yggdrasil-lite

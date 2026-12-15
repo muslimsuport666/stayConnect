@@ -432,12 +432,23 @@ pub fn http_request(
     body: &[u8],
     socks: Option<SocketAddr>,
 ) -> Result<HttpResponse, String> {
+    http_request_with_timeout(base, method, path, body, socks, Duration::from_secs(30))
+}
+
+pub fn http_request_with_timeout(
+    base: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    socks: Option<SocketAddr>,
+    timeout: Duration,
+) -> Result<HttpResponse, String> {
     let (host, port) = parse_ygg_url(base)?;
     let mut stream = if let Some(proxy) = socks {
-        let mut s = TcpStream::connect_timeout(&proxy, Duration::from_secs(8))
+        let mut s = TcpStream::connect_timeout(&proxy, timeout)
             .map_err(|e| format!("SOCKS connect: {e}"))?;
-        s.set_read_timeout(Some(Duration::from_secs(20))).ok();
-        s.set_write_timeout(Some(Duration::from_secs(20))).ok();
+        s.set_read_timeout(Some(timeout)).ok();
+        s.set_write_timeout(Some(timeout)).ok();
         s.write_all(&[5, 1, 0]).map_err(|e| e.to_string())?;
         let mut greeting = [0; 2];
         s.read_exact(&mut greeting).map_err(|e| e.to_string())?;
@@ -467,14 +478,11 @@ pub fn http_request(
         s.read_exact(&mut discard).map_err(|e| e.to_string())?;
         s
     } else {
-        TcpStream::connect_timeout(
-            &SocketAddr::new(std::net::IpAddr::V6(host), port),
-            Duration::from_secs(8),
-        )
-        .map_err(|e| format!("peer connect: {e}"))?
+        TcpStream::connect_timeout(&SocketAddr::new(std::net::IpAddr::V6(host), port), timeout)
+            .map_err(|e| format!("peer connect: {e}"))?
     };
-    stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
+    stream.set_read_timeout(Some(timeout)).ok();
+    stream.set_write_timeout(Some(timeout)).ok();
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: [{host}]:{port}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
         body.len()
@@ -555,7 +563,7 @@ fn parse_ygg_url(base: &str) -> Result<(Ipv6Addr, u16), String> {
         .ok_or("peer URL must use a Yggdrasil IPv6 address")?;
     let end = rest.find(']').ok_or("bad peer URL")?;
     let host: Ipv6Addr = rest[..end].parse().map_err(|_| "bad peer IPv6 address")?;
-    if !is_ygg(host.octets()) {
+    if !is_ygg(host.octets()) && !(cfg!(test) && host.is_loopback()) {
         return Err("peer address is outside Yggdrasil 200::/7".into());
     }
     let port = rest[end + 1..]

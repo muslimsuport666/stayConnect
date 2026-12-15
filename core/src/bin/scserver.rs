@@ -1,5 +1,5 @@
 //! Нотариус-сервер на общем Rust-ядре (sccore): тот же движок журнала, что и на телефонах.
-//! Минимальный HTTP без внешних зависимостей. Журнал хранится в файле (append), при старте читается.
+//! HTTP-нотариус с журналом, который фиксируется Raft-кворумом.
 //!
 //! Эндпоинты, совместимые с телефонным StorageServer:
 //!   GET  /n/v1/info        — ключ нотариуса и параметры сети
@@ -8,13 +8,15 @@
 //!   GET  /n/v1/ledger?from=N — записи журнала с номера N
 //!   /p2p/v1/*              — совместимое с Android файловое P2P-хранилище
 //!
-//! Переменные окружения: SC_PORT (8090), SC_DATA, SC_ADMIN, SC_YGG_ADDR, SC_YGG_NODE,
-//! SC_YGG_TARGET, SC_PUBLIC_PORT, SC_SOCKS, SC_BOOTSTRAP, SC_SYNC_INTERVAL_SECS.
-//! Команды консоли: help, status, peers, logs [1..500], quit.
-//! Не входит: кластер/Raft и аппаратная аттестация.
+//! Переменные окружения: SC_PORT (8090), SC_DATA, SC_ADMIN, SC_QUORUM_BOOTSTRAP,
+//! SC_YGG_ADDR, SC_YGG_NODE, SC_YGG_TARGET, SC_PUBLIC_PORT, SC_SOCKS, SC_BOOTSTRAP.
+//! Команды консоли: help, status, peers, raft-add, raft-promote, logs [1..500], quit.
+//! Не входит: аппаратная аттестация и библиотека долей /share, /release.
 
 #[path = "scserver/p2p.rs"]
 mod p2p;
+#[path = "scserver/raft.rs"]
+mod raft;
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,10 +32,13 @@ use sccore::Engine;
 
 struct Store {
     eng: Engine,
+    seed: [u8; 32],
+    admin_key_hex: String,
+    bootstrap_urls: Vec<String>,
     rows: Vec<Vec<u8>>,
     ledger_path: PathBuf,
     p2p: P2pDb,
-    primary_url: Option<String>,
+    raft: Arc<raft::ServerRaft>,
     socks: Option<SocketAddr>,
 }
 
@@ -81,6 +86,16 @@ fn recent_logs(limit: usize) -> Vec<String> {
 fn read_env_port(name: &str, default: u16) -> Result<u16, Box<dyn std::error::Error>> {
     match std::env::var(name) {
         Ok(value) => Ok(value.parse()?),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_env_bool(name: &str, default: bool) -> Result<bool, Box<dyn std::error::Error>> {
+    match std::env::var(name) {
+        Ok(value) if value == "1" || value.eq_ignore_ascii_case("true") => Ok(true),
+        Ok(value) if value == "0" || value.eq_ignore_ascii_case("false") => Ok(false),
+        Ok(_) => Err(format!("{name} must be true or false").into()),
         Err(std::env::VarError::NotPresent) => Ok(default),
         Err(error) => Err(error.into()),
     }
@@ -282,43 +297,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log_line("Ygg: disabled; set SC_YGG_ADDR and use SC_YGG_NODE=off for an external node");
     }
 
-    let primary_url = std::env::var("SC_PRIMARY_URL")
-        .ok()
-        .map(|url| url.trim().trim_end_matches('/').to_string())
-        .filter(|url| !url.is_empty());
-    let is_replica = primary_url.is_some();
-    if let Some(primary) = primary_url.as_ref() {
-        if !primary.starts_with("http://[") {
-            return Err("SC_PRIMARY_URL must be an HTTP URL with a Yggdrasil IPv6 address".into());
-        }
+    if std::env::var_os("SC_PRIMARY_URL").is_some() {
+        return Err("SC_PRIMARY_URL is no longer supported; configure a quorum cluster".into());
     }
-    let (seed, notary_pub) = if primary_url.is_some() {
-        let value = std::env::var("SC_NOTARY_PUBLIC_KEY")
-            .map_err(|_| "SC_NOTARY_PUBLIC_KEY is required on a replica")?;
-        let value = value.trim();
-        if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("SC_NOTARY_PUBLIC_KEY must be 64 hex characters".into());
-        }
-        let bytes = sccore::binfmt::from_hex(value);
-        let public_key: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| "SC_NOTARY_PUBLIC_KEY must be 64 hex characters")?;
-        ([0; 32], public_key)
-    } else {
-        let key_path = dir.join("scserver.key");
-        let seed = load_or_make_key(&key_path);
-        (seed, sccore::crypto::ed_pub(&seed))
-    };
+    let node_address = ygg_addr
+        .map(|address| format!("[{address}]:{public_port}"))
+        .ok_or("Yggdrasil address is required for server quorum transport")?;
+    let bootstrap = read_env_bool("SC_QUORUM_BOOTSTRAP", false)?;
+    let key_path = dir.join("scserver.key");
+    if !key_path.exists() && !bootstrap {
+        return Err(
+            "scserver.key is missing; copy the cluster key before starting a non-bootstrap node"
+                .into(),
+        );
+    }
+    let seed = load_or_make_key(&key_path)?;
+    let notary_pub = sccore::crypto::ed_pub(&seed);
     let admin_hex = match std::env::var("SC_ADMIN") {
-        Ok(value) if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) => value,
+        Ok(value) if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            value
+        }
         Ok(_) => return Err("SC_ADMIN must be a 64-character hex public key".into()),
         Err(std::env::VarError::NotPresent) => to_hex(&notary_pub),
         Err(error) => return Err(error.into()),
-    };
-    let mut eng = if primary_url.is_some() {
-        Engine::new_replica(notary_pub, admin_hex.clone())
-    } else {
-        Engine::new(seed, admin_hex.clone())
     };
     let mut cluster_urls: Vec<String> = std::env::var("SC_CLUSTER_SERVERS")
         .unwrap_or_default()
@@ -328,22 +329,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .take(32)
         .map(|url| url.trim_end_matches('/').to_string())
         .collect();
-    if let Some(primary) = primary_url.as_ref() {
-        if !cluster_urls.iter().any(|url| url == primary) {
-            cluster_urls.insert(0, primary.clone());
-        }
-    }
-    eng.set_server_urls(cluster_urls);
+    let node_id = match std::env::var("SC_NODE_ID") {
+        Ok(value) => value.parse::<u64>()?,
+        Err(std::env::VarError::NotPresent) => raft::node_id(&node_address),
+        Err(error) => return Err(error.into()),
+    };
+    let raft = Arc::new(raft::ServerRaft::open(
+        &dir,
+        node_id,
+        node_address.clone(),
+        socks,
+        seed,
+        bootstrap,
+    )?);
     let ledger_path = dir.join("scserver-ledger.bin");
-    let rows = read_ledger(&ledger_path);
-    if is_replica {
-        for raw in &rows {
-            eng.append_replica_entry(raw)
-                .map_err(|error| format!("invalid local replica ledger: {}", error.msg))?;
+    let mut rows = raft.committed_rows()?;
+    if rows.is_empty() {
+        let legacy_rows = read_ledger(&ledger_path).map_err(std::io::Error::other)?;
+        if bootstrap && !legacy_rows.is_empty() {
+            let mut validator = Engine::new(seed, admin_hex.clone());
+            for raw in &legacy_rows {
+                validator
+                    .append_replica_entry(raw)
+                    .map_err(|error| format!("legacy ledger validation failed: {}", error.msg))?;
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while raft.leader_id() != Some(node_id) {
+                if std::time::Instant::now() >= deadline {
+                    return Err("timed out waiting for the initial quorum leader".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            for raw in &legacy_rows {
+                raft.commit_row(seq_of(raw), raw)
+                    .map_err(|error| format!("failed to import legacy ledger: {error}"))?;
+                rows.push(raw.clone());
+            }
+        } else if !bootstrap && !legacy_rows.is_empty() {
+            return Err(
+                "legacy ledger data is not part of this quorum; preserve it and use an empty data directory for a joining node"
+                    .into(),
+            );
         }
-    } else {
-        eng.load(&rows);
     }
+    rewrite_ledger(&ledger_path, &rows)?;
+    let mut eng = Engine::new(seed, admin_hex.clone());
+    eng.load(&rows);
+    cluster_urls.push(format!("http://{node_address}"));
+    cluster_urls.sort();
+    cluster_urls.dedup();
+    eng.set_server_urls(cluster_urls.clone());
     let notary_hex = eng.notary_hex.clone();
     let last = eng.last_seq();
     let max_blocks = std::env::var("SC_MAX_BLOCKS")
@@ -353,24 +388,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let store = Mutex::new(Store {
         eng,
+        seed,
+        admin_key_hex: admin_hex.clone(),
+        bootstrap_urls: cluster_urls,
         rows,
         ledger_path,
         p2p,
-        primary_url,
+        raft,
         socks,
     });
     let store: &'static Mutex<Store> = Box::leak(Box::new(store));
 
     log_line(format!(
-        "scserver: {}  notary {}  admin {}  seq {}  on {}:{}  ygg {:?}:{}",
-        if is_replica { "replica" } else { "primary" },
-        notary_hex,
-        admin_hex,
-        last,
-        host,
-        port,
-        ygg_addr,
-        public_port
+        "scserver: quorum node {}  notary {}  admin {}  seq {}  on {}:{}  ygg {:?}:{}",
+        node_id, notary_hex, admin_hex, last, host, port, ygg_addr, public_port
     ));
 
     let listener = TcpListener::bind((host.as_str(), port))?;
@@ -378,15 +409,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     start_crawler(
         store,
         socks,
-        ygg_node.as_ref().map(|node| Arc::clone(&node.connected_peers)),
-        ygg_node.as_ref().map(|node| Arc::clone(&node.best_peer_rtt_ms)),
+        ygg_node
+            .as_ref()
+            .map(|node| Arc::clone(&node.connected_peers)),
+        ygg_node
+            .as_ref()
+            .map(|node| Arc::clone(&node.best_peer_rtt_ms)),
     );
     let (stop_tx, stop_rx) = mpsc::channel();
     start_console(
         store,
         ygg_addr,
         public_port,
-        ygg_node.as_ref().map(|node| Arc::clone(&node.connected_peers)),
+        ygg_node
+            .as_ref()
+            .map(|node| Arc::clone(&node.connected_peers)),
         stop_tx,
     );
     log_line("console: type help for commands");
@@ -414,40 +451,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn load_or_make_key(path: &PathBuf) -> [u8; 32] {
-    if let Ok(b) = std::fs::read(path) {
-        if b.len() == 32 {
-            let mut s = [0u8; 32];
-            s.copy_from_slice(&b);
-            return s;
+fn load_or_make_key(path: &Path) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    match std::fs::read(path) {
+        Ok(bytes) if bytes.len() == 32 => {
+            return Ok(bytes.try_into().expect("checked key length"));
         }
+        Ok(_) => return Err(format!("invalid key length in {}", path.display()).into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
-    let mut s = [0u8; 32];
-    let _ = getrandom::getrandom(&mut s);
-    let _ = std::fs::write(path, &s);
-    s
+    let mut seed = [0u8; 32];
+    getrandom::getrandom(&mut seed).map_err(|error| std::io::Error::other(error.to_string()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(&seed)?;
+    file.sync_all()?;
+    Ok(seed)
 }
 
 /// Журнал в файле: подряд uv(len) ‖ raw для каждой записи.
-fn read_ledger(path: &PathBuf) -> Vec<Vec<u8>> {
-    let Ok(data) = std::fs::read(path) else { return Vec::new() };
+fn read_ledger(path: &PathBuf) -> Result<Vec<Vec<u8>>, String> {
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
     let mut r = Reader::new(&data);
     let mut out = Vec::new();
     while r.has_more() {
-        match r.bytes(256 * 1024) {
-            Ok(rec) => out.push(rec),
-            Err(_) => break,
-        }
+        out.push(r.bytes(256 * 1024).map_err(|error| error.0)?);
     }
-    out
+    Ok(out)
 }
 
 fn append_ledger(path: &Path, raw: &[u8]) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
     let mut w = Writer::new();
     w.bytes(raw);
     f.write_all(&w.into_vec())?;
     f.sync_data()
+}
+
+fn rewrite_ledger(path: &Path, rows: &[Vec<u8>]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    let mut writer = Writer::new();
+    for row in rows {
+        writer.bytes(row);
+    }
+    file.write_all(&writer.into_vec())?;
+    file.sync_data()
 }
 
 struct Resp {
@@ -502,12 +563,21 @@ fn serve(mut stream: TcpStream, store: &'static Mutex<Store>) -> std::io::Result
 }
 
 fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store>) -> Resp {
-    if method == "GET"
-        && store.lock().unwrap().primary_url.is_some()
-        && (path == "/n/v1/info" || path == "/n/v1/ledger")
-    {
-        if let Err(error) = sync_replica(store) {
-            log_line(format!("serving cached accounting replica; primary sync failed: {error}"));
+    if method == "POST" && path.starts_with("/raft/v1/") {
+        return store
+            .lock()
+            .unwrap()
+            .raft
+            .rpc(path.trim_start_matches("/raft/v1/"), body)
+            .map(|(code, body)| resp(code, body))
+            .unwrap_or_else(|| resp(404, b"unknown Raft endpoint".to_vec()));
+    }
+    if method == "GET" && (path == "/n/v1/info" || path == "/n/v1/ledger") {
+        if let Err(error) = refresh_raft_state(store) {
+            return resp(
+                503,
+                format!("quorum state unavailable: {error}").into_bytes(),
+            );
         }
     }
     if path == "/p2p/v1/block" && method == "PUT" {
@@ -534,9 +604,7 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store
     match (method, path) {
         ("GET", "/n/v1/info") => resp(200, store.lock().unwrap().eng.info()),
         ("POST", "/n/v1/challenge") => resp(200, store.lock().unwrap().eng.challenge()),
-        ("POST", "/n/v1/tx") => {
-            submit_transaction(body, store)
-        }
+        ("POST", "/n/v1/tx") => submit_transaction(body, store),
         ("GET", "/n/v1/ledger") => {
             let from = query
                 .split('&')
@@ -580,77 +648,103 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store
 }
 
 fn submit_transaction(body: &[u8], store: &Mutex<Store>) -> Resp {
-    let (primary_url, socks) = {
+    let (leader_id, local_id, leader_address, socks) = {
         let s = store.lock().unwrap();
-        (s.primary_url.clone(), s.socks)
+        let leader = s.raft.leader_id();
+        let address = leader.and_then(|id| s.raft.members().get(&id).map(|node| node.addr.clone()));
+        (leader, s.raft.id, address, s.socks)
     };
-    if let Some(primary) = primary_url {
-        return match p2p::http_request(&primary, "POST", "/n/v1/tx", body, socks) {
-            Ok(response) if (200..300).contains(&response.status) => {
-                if let Err(error) = sync_replica(store) {
-                    log_line(format!("replica ledger catch-up after primary commit failed: {error}"));
-                }
-                resp(response.status, response.body)
-            }
+    if leader_id != Some(local_id) {
+        let Some(address) = leader_address else {
+            return resp(503, b"quorum leader is unavailable".to_vec());
+        };
+        let leader_url = format!("http://{address}");
+        return match p2p::http_request(&leader_url, "POST", "/n/v1/tx", body, socks) {
             Ok(response) => resp(response.status, response.body),
-            Err(error) => resp(503, format!("primary unavailable: {error}").into_bytes()),
+            Err(error) => resp(
+                503,
+                format!("quorum leader unavailable: {error}").into_bytes(),
+            ),
         };
     }
 
     let mut s = store.lock().unwrap();
+    if let Err(error) = refresh_raft_state_locked(&mut s) {
+        return resp(
+            503,
+            format!("quorum state unavailable: {error}").into_bytes(),
+        );
+    }
     match s.eng.submit(body) {
-        Ok(raw) => match append_ledger(&s.ledger_path, &raw) {
-            Ok(()) => {
-                s.rows.push(raw.clone());
-                resp(200, raw)
+        Ok(raw) => {
+            let sequence = seq_of(&raw);
+            match s.raft.commit_row(sequence, &raw) {
+                Ok(()) => {
+                    if let Err(error) = append_ledger(&s.ledger_path, &raw) {
+                        log_line(format!("committed ledger cache append failed: {error}"));
+                    }
+                    s.rows.push(raw.clone());
+                    resp(200, raw)
+                }
+                Err(error) => {
+                    if let Err(reset_error) = reset_engine(&mut s) {
+                        log_line(format!(
+                            "ledger rollback after quorum failure failed: {reset_error}"
+                        ));
+                    }
+                    resp(503, format!("quorum commit failed: {error}").into_bytes())
+                }
             }
-            Err(error) => {
-                log_line(format!("ledger append failed: {error}"));
-                resp(500, b"ledger persistence failed".to_vec())
-            }
-        },
+        }
         Err(rej) => resp(rej.code, rej.msg.into_bytes()),
     }
 }
 
-fn sync_replica(store: &Mutex<Store>) -> Result<(), String> {
-    let (primary, socks, mut from) = {
-        let s = store.lock().unwrap();
-        let Some(primary) = s.primary_url.clone() else {
-            return Ok(());
-        };
-        (primary, s.socks, s.eng.last_seq().saturating_add(1))
-    };
-    loop {
-        let path = format!("/n/v1/ledger?from={from}");
-        let response = p2p::http_request(&primary, "GET", &path, &[], socks)?;
-        if response.status != 200 {
-            return Err(format!("primary returned HTTP {}", response.status));
-        }
-        let mut r = Reader::new(&response.body);
-        let count = r.uv().map_err(|error| error.0)?;
-        if count > 500 {
-            return Err("primary ledger page exceeds 500 entries".into());
-        }
-        if count == 0 {
-            r.done().map_err(|error| error.0)?;
-            return Ok(());
-        }
-        for _ in 0..count {
-            let raw = r.bytes(64 * 1024).map_err(|error| error.0)?;
-            let mut s = store.lock().unwrap();
-            s.eng
-                .append_replica_entry(&raw)
+fn reset_engine(store: &mut Store) -> Result<(), String> {
+    store.eng = Engine::new(store.seed, store.admin_key_hex.clone());
+    store.eng.load(&store.rows);
+    store.eng.set_server_urls(server_urls(store));
+    Ok(())
+}
+
+fn server_urls(store: &Store) -> Vec<String> {
+    let mut urls = store.bootstrap_urls.clone();
+    urls.extend(
+        store
+            .raft
+            .members()
+            .into_values()
+            .map(|node| format!("http://{}", node.addr)),
+    );
+    urls.sort();
+    urls.dedup();
+    urls
+}
+
+fn refresh_raft_state(store: &Mutex<Store>) -> Result<(), String> {
+    let mut store = store.lock().unwrap();
+    refresh_raft_state_locked(&mut store)
+}
+
+fn refresh_raft_state_locked(store: &mut Store) -> Result<(), String> {
+    let committed = store.raft.committed_rows()?;
+    if committed.len() < store.rows.len() {
+        store.rows = committed;
+        reset_engine(&mut *store)?;
+        rewrite_ledger(&store.ledger_path, &store.rows).map_err(|error| error.to_string())?;
+    } else {
+        for raw in committed.iter().skip(store.rows.len()) {
+            store
+                .eng
+                .append_replica_entry(raw)
                 .map_err(|error| error.msg)?;
-            append_ledger(&s.ledger_path, &raw).map_err(|error| error.to_string())?;
-            s.rows.push(raw);
-            from = s.eng.last_seq().saturating_add(1);
-        }
-        r.done().map_err(|error| error.0)?;
-        if count < 500 {
-            return Ok(());
+            store.rows.push(raw.clone());
+            append_ledger(&store.ledger_path, raw).map_err(|error| error.to_string())?;
         }
     }
+    let urls = server_urls(&store);
+    store.eng.set_server_urls(urls);
+    Ok(())
 }
 
 fn query_param(query: &str, name: &str) -> Option<u64> {
@@ -658,6 +752,20 @@ fn query_param(query: &str, name: &str) -> Option<u64> {
         .split('&')
         .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
         .and_then(|value| value.parse::<u64>().ok())
+}
+
+fn raft_address(value: &str) -> Result<String, String> {
+    let value = value
+        .strip_prefix("http://")
+        .ok_or_else(|| "expected an http:// Yggdrasil URL".to_string())?
+        .trim_end_matches('/');
+    let address = value
+        .parse::<SocketAddr>()
+        .map_err(|error| format!("invalid socket address: {error}"))?;
+    if !address.is_ipv6() {
+        return Err("Raft peers must use Yggdrasil IPv6 addresses".into());
+    }
+    Ok(address.to_string())
 }
 
 /// Номер записи журнала из raw (SCL1 или SCL2).
@@ -678,11 +786,19 @@ fn start_console(
             let mut parts = line.split_whitespace();
             match parts.next().unwrap_or("").to_ascii_lowercase().as_str() {
                 "" => {}
-                "help" => println!("commands: help, status, peers, logs [1..500], quit"),
+                "help" => println!(
+                    "commands: help, status, peers, logs [1..500], raft-add <http://[ygg-ip]:port>, raft-promote <node-id...>, quit"
+                ),
                 "status" => {
                     let state = store.lock().unwrap();
+                    let members = state.raft.members();
                     println!(
-                        "notary={} seq={} admins={} stayconnect_peers={} ygg_peers={} ygg={}",
+                        "node={} leader={:?} voters={:?} members={:?} address={} notary={} seq={} admins={} stayconnect_peers={} ygg_peers={} ygg={}",
+                        state.raft.id,
+                        state.raft.leader_id(),
+                        state.raft.voter_ids(),
+                        members.iter().map(|(id, node)| (id, &node.addr)).collect::<Vec<_>>(),
+                        state.raft.address,
                         state.eng.notary_hex,
                         state.eng.last_seq(),
                         state.eng.admins_sorted().len(),
@@ -695,6 +811,37 @@ fn start_console(
                             .map(|address| format!("http://[{address}]:{public_port}"))
                             .unwrap_or_else(|| "disabled".into()),
                     );
+                }
+                "raft-add" => {
+                    let Some(url) = parts.next() else {
+                        println!("usage: raft-add <http://[ygg-ip]:port>");
+                        continue;
+                    };
+                    match raft_address(url) {
+                        Ok(address) => {
+                            let id = raft::node_id(&address);
+                            let result = store.lock().unwrap().raft.add_learner(id, address);
+                            match result {
+                                Ok(()) => println!("learner {id} added; promote only after it catches up"),
+                                Err(error) => println!("unable to add learner: {error}"),
+                            }
+                        }
+                        Err(error) => println!("invalid learner address: {error}"),
+                    }
+                }
+                "raft-promote" => {
+                    let ids = parts
+                        .map(str::parse::<u64>)
+                        .collect::<Result<Vec<_>, _>>();
+                    match ids {
+                        Ok(ids) if !ids.is_empty() => {
+                            match store.lock().unwrap().raft.change_membership(ids) {
+                                Ok(()) => println!("membership change committed by quorum"),
+                                Err(error) => println!("unable to change membership: {error}"),
+                            }
+                        }
+                        _ => println!("usage: raft-promote <all-voter-node-ids...>"),
+                    }
                 }
                 "peers" => {
                     let peers = store.lock().unwrap().p2p.peer_urls();
@@ -750,7 +897,9 @@ fn start_crawler(
         .map(str::to_string)
         .collect();
     if bootstrap.is_empty() {
-        log_line("P2P: SC_BOOTSTRAP is empty; initial stayConnect peer discovery needs a bootstrap URL");
+        log_line(
+            "P2P: SC_BOOTSTRAP is empty; initial stayConnect peer discovery needs a bootstrap URL",
+        );
     }
     std::thread::spawn(move || loop {
         sync_once(
@@ -771,9 +920,6 @@ fn sync_once(
     ygg_peers: Option<&AtomicUsize>,
     ygg_best_rtt_ms: Option<&AtomicUsize>,
 ) {
-    if let Err(error) = sync_replica(store) {
-        log_line(format!("accounting replica sync failed: {error}"));
-    }
     if let Err(error) = store.lock().unwrap().p2p.refresh_peers() {
         log_line(format!("P2P peer database reload failed: {error}"));
     }
@@ -891,7 +1037,10 @@ fn sync_pull(
                     .set_cursor(
                         base,
                         false,
-                        SyncCursor { since: now_ms().saturating_sub(1000), offset: 0 },
+                        SyncCursor {
+                            since: now_ms().saturating_sub(1000),
+                            offset: 0,
+                        },
                     )
                     .map_err(|e| e.to_string())?;
                 break;
@@ -913,7 +1062,10 @@ fn sync_pull(
                     .set_cursor(
                         base,
                         false,
-                        SyncCursor { since: cursor.since, offset: cursor.offset + processed },
+                        SyncCursor {
+                            since: cursor.since,
+                            offset: cursor.offset + processed,
+                        },
                     )
                     .map_err(|e| e.to_string())?;
                 return Ok(());
@@ -930,7 +1082,10 @@ fn sync_pull(
                     .set_cursor(
                         base,
                         false,
-                        SyncCursor { since: cursor.since, offset: cursor.offset + processed },
+                        SyncCursor {
+                            since: cursor.since,
+                            offset: cursor.offset + processed,
+                        },
                     )
                     .map_err(|save| save.to_string())?;
                 return Err(format!("invalid block {}: {e}", to_hex(cid)));
@@ -947,7 +1102,10 @@ fn sync_pull(
                 .set_cursor(
                     base,
                     false,
-                    SyncCursor { since: cursor.since, offset: next_offset },
+                    SyncCursor {
+                        since: cursor.since,
+                        offset: next_offset,
+                    },
                 )
                 .map_err(|e| e.to_string())?;
             if downloaded >= MAX_DOWNLOADS_PER_PEER {
@@ -961,7 +1119,10 @@ fn sync_pull(
                 .set_cursor(
                     base,
                     false,
-                    SyncCursor { since: now_ms().saturating_sub(1000), offset: 0 },
+                    SyncCursor {
+                        since: now_ms().saturating_sub(1000),
+                        offset: 0,
+                    },
                 )
                 .map_err(|e| e.to_string())?;
             break;
@@ -995,7 +1156,10 @@ fn sync_push(
                 .set_cursor(
                     base,
                     true,
-                    SyncCursor { since: cursor.since, offset: cursor.offset + sent },
+                    SyncCursor {
+                        since: cursor.since,
+                        offset: cursor.offset + sent,
+                    },
                 )
                 .map_err(|save| save.to_string())?;
             return Err(format!("upload block {}: {e}", to_hex(&item.cid)));
@@ -1003,9 +1167,15 @@ fn sync_push(
         sent += 1;
     }
     let next = if refs.len() == PAGE {
-        SyncCursor { since: cursor.since, offset: cursor.offset + refs.len() }
+        SyncCursor {
+            since: cursor.since,
+            offset: cursor.offset + refs.len(),
+        }
     } else {
-        SyncCursor { since: now_ms().saturating_sub(1000), offset: 0 }
+        SyncCursor {
+            since: now_ms().saturating_sub(1000),
+            offset: 0,
+        }
     };
     store
         .lock()
@@ -1023,7 +1193,11 @@ fn p2p_request(
     socks: Option<std::net::SocketAddr>,
 ) -> Result<Vec<u8>, String> {
     let response = p2p::http_request(base, method, path, body, socks)?;
-    let success = if method == "GET" { response.status == 200 } else { response.status < 300 };
+    let success = if method == "GET" {
+        response.status == 200
+    } else {
+        response.status < 300
+    };
     if !success {
         return Err(format!("HTTP {}", response.status));
     }

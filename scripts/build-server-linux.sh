@@ -20,8 +20,8 @@ git -C "$YGG" apply "$ROOT/scripts/patches/yggdrasil-lite-socks.patch"
 
 cargo test --manifest-path "$YGG/Cargo.toml" --features transit --bin tcp_node
 cargo build --manifest-path "$YGG/Cargo.toml" --release --features transit --bin tcp_node
-cargo test --manifest-path "$ROOT/core/Cargo.toml" --features ygg-ng-tracker
-cargo build --manifest-path "$ROOT/core/Cargo.toml" --release --features ygg-ng-tracker --bin scserver
+cargo test --manifest-path "$ROOT/core/Cargo.toml" --features ygg-ng-tracker,server-quorum
+cargo build --manifest-path "$ROOT/core/Cargo.toml" --release --features ygg-ng-tracker,server-quorum --bin scserver
 cargo build --manifest-path "$ROOT/core/Cargo.toml" --release --features ygg-ng-tracker --bin sctracker
 
 mkdir -p "$DIST"
