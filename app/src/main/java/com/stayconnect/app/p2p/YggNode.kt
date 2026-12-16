@@ -309,19 +309,7 @@ object YggNode {
             output.write(byteArrayOf(5, 1, 0))
             output.flush()
             val greeting = input.readNBytes(2)
-            if (!greeting.contentEquals(byteArrayOf(5, 0))) return@runCatching false
-
-            val destination = java.net.InetAddress.getByName("200::1").address
-            val request = byteArrayOf(5, 1, 0, 4) +
-                destination +
-                byteArrayOf(0, 1)
-            output.write(request)
-            output.flush()
-
-            val response = input.readNBytes(22)
-            response.size == 22 &&
-                response[0] == 5.toByte() &&
-                response[3] == 4.toByte()
+            greeting.contentEquals(byteArrayOf(5, 0))
         }
     }.getOrDefault(false)
 
