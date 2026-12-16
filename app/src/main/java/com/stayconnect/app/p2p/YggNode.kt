@@ -26,8 +26,6 @@ import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -38,7 +36,8 @@ import java.util.concurrent.TimeUnit
  */
 object YggNode {
     const val STORE_PORT = 7700
-    const val SOCKS_PORT = 17710
+    private const val FORWARD_BASE_PORT = 17800
+    private const val FORWARD_PORT_COUNT = 4096
     private const val TAG = "YggNode"
     private const val PEERS_URL = "https://publicpeers.neilalexander.dev/publicnodes.json"
 
@@ -73,11 +72,50 @@ object YggNode {
     private val lastLoggedPeerRtt = ConcurrentHashMap<String, String>()
     private var readyLogged = false
     private var lastReadinessFailureLog = 0L
+    private data class Forward(val ygg: String, val remotePort: Int, val localPort: Int)
+    private val forwards = LinkedHashMap<String, Forward>()
+    private val activeForwardKeys = HashSet<String>()
     @Volatile var persistent = false
     @Volatile var notary = false
 
     val address: String? get() = _status.value.address
     val log = ArrayDeque<String>()
+
+    fun forwardPort(ygg: String, remotePort: Int): Int =
+        forwards[forwardKey(ygg, remotePort)]?.localPort ?: allocateForwardPort(ygg, remotePort)
+
+    suspend fun ensureForward(context: Context, ygg: String, remotePort: Int): Int {
+        val key = forwardKey(ygg, remotePort)
+        val localPort = forwardPort(ygg, remotePort)
+        lock.withLock {
+            forwards.putIfAbsent(key, Forward(ygg, remotePort, localPort))
+            if (process?.isAlive == true && key !in activeForwardKeys) {
+                val oldProcess = process
+                stopLocked()
+                withContext(Dispatchers.IO) {
+                    if (!oldProcess!!.waitFor(5, TimeUnit.SECONDS)) {
+                        oldProcess.destroyForcibly()
+                        oldProcess.waitFor(5, TimeUnit.SECONDS)
+                    }
+                }
+                start(context.applicationContext)
+            } else if (process?.isAlive != true) {
+                start(context.applicationContext)
+            }
+        }
+        awaitReady()
+        return localPort
+    }
+
+    private fun forwardKey(ygg: String, remotePort: Int) = "$ygg:$remotePort"
+
+    private fun allocateForwardPort(ygg: String, remotePort: Int): Int {
+        var hash = 2166136261L
+        for (byte in "$ygg:$remotePort".toByteArray()) {
+            hash = (hash xor (byte.toLong() and 0xff)) * 16777619L and 0xffffffffL
+        }
+        return FORWARD_BASE_PORT + (hash % FORWARD_PORT_COUNT).toInt()
+    }
 
     suspend fun acquire(context: Context): Boolean {
         lock.withLock {
@@ -159,11 +197,14 @@ object YggNode {
         val key = File(context.filesDir, "ygg.key")
         val cmd = mutableListOf(
             exe.absolutePath, "--key", key.absolutePath,
-            "--socks", "127.0.0.1:$SOCKS_PORT", "--forward", "$STORE_PORT", "--open", "$STORE_PORT",
+            "--forward", "$STORE_PORT", "--open", "$STORE_PORT",
             "--target", settings.yggTargetPeers.toString(),
             "--peer-timeout", settings.yggPeerTimeoutSeconds.toString(),
             "--quality-interval", settings.yggQualityIntervalSeconds.toString(),
         )
+        forwards.forEach { (key, forward) ->
+            cmd += listOf("--connect", "${forward.localPort}:${if (forward.ygg.startsWith("[")) forward.ygg else "[${forward.ygg}]"}:${forward.remotePort}")
+        }
         if (!settings.yggUsePublicPeers) cmd += "--no-public"
         if (settings.yggRespondToPings) cmd += "--ping-replies"
         if (peers != null) cmd += listOf("--peers", peers.absolutePath)
@@ -176,13 +217,15 @@ object YggNode {
             throw e
         }
         process = p
+        activeForwardKeys.clear()
+        activeForwardKeys.addAll(forwards.keys)
         _status.value = Status(running = true)
         lastPeerSummary = null
         lastQualitySummary = null
         lastLoggedPeerRtt.clear()
         readyLogged = false
         lastReadinessFailureLog = 0L
-        AppLog.i(TAG, "tcp_node started; SOCKS=$SOCKS_PORT, storage=$STORE_PORT")
+        AppLog.i(TAG, "tcp_node started; forwards=${forwards.size}, storage=$STORE_PORT")
         scope.launch { readOutput(p) }
     }
 
@@ -275,48 +318,34 @@ object YggNode {
         }
     }
 
-    /** Готов, когда известен адрес и слушает SOCKS. Пиры подключаются ещё несколько секунд. */
+    /** Готов, когда процесс жив и получил собственный overlay-адрес. */
     private suspend fun awaitReady(): Boolean {
         val ready = withTimeoutOrNull(30_000) {
             while (true) {
                 if (process?.isAlive != true) return@withTimeoutOrNull false
-                if (address != null && socksOpen()) return@withTimeoutOrNull true
+                if (address != null) return@withTimeoutOrNull true
                 delay(300)
             }
             @Suppress("UNREACHABLE_CODE") false
         } ?: false
         if (ready && !readyLogged) {
             readyLogged = true
-            AppLog.i(TAG, "local SOCKS ready; peers currently=${status.value.peersUp}")
+            AppLog.i(TAG, "local node ready; peers currently=${status.value.peersUp}")
         } else if (!ready && System.currentTimeMillis() - lastReadinessFailureLog >= 30_000) {
             lastReadinessFailureLog = System.currentTimeMillis()
             AppLog.w(
                 TAG,
-                "node readiness timed out: running=${status.value.running}, address=${status.value.address}, SOCKS=${socksOpen()}",
+                "node readiness timed out: running=${status.value.running}, address=${status.value.address}",
             )
         }
         return ready
     }
 
-    private fun socksOpen(): Boolean = runCatching {
-        Socket().use { socket ->
-            socket.soTimeout = 1000
-            socket.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), 300)
-
-            val output = socket.getOutputStream()
-            val input = socket.getInputStream()
-
-            output.write(byteArrayOf(5, 1, 0))
-            output.flush()
-            val greeting = input.readNBytes(2)
-            greeting.contentEquals(byteArrayOf(5, 0))
-        }
-    }.getOrDefault(false)
-
     private fun stopLocked() {
         if (process?.isAlive == true) AppLog.i(TAG, "stopping tcp_node")
         process?.destroy()
         process = null
+        activeForwardKeys.clear()
         StorageServer.stop()
         _status.value = Status()
         lastPeerSummary = null

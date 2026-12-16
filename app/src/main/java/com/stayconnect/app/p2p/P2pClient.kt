@@ -8,15 +8,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 class P2pException(val code: Int, message: String) : IOException(message)
 
 data class IndexItem(val id: ByteArray, val cid: ByteArray, val version: Long)
 
-/** HTTP поверх Yggdrasil: все запросы к адресам 200::/7 идут через SOCKS локального узла. */
+/** HTTP поверх Yggdrasil: адреса удалённых узлов пробрасываются на локальные TCP-порты. */
 class P2pClient {
     private val direct = OkHttpClient.Builder()
         .addNetworkInterceptor(cleartextGuard)
@@ -24,9 +22,6 @@ class P2pClient {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
     private val viaYgg = direct.newBuilder()
-        .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", YggNode.SOCKS_PORT)))
-        // Узел оверлея либо отвечает сразу, либо его нет: дольше 12 секунд ждать бессмысленно,
-        // иначе весь цикл обновления растягивается на минуты.
         .connectTimeout(12, TimeUnit.SECONDS)
         .build()
 
@@ -38,21 +33,34 @@ class P2pClient {
     private val slowYgg by lazy { viaYgg.newBuilder().readTimeout(120, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build() }
 
     suspend fun callSlow(method: String, url: String, body: ByteArray): ByteArray = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url).method(method, body.toRequestBody(octet)).build()
-        slowYgg.newCall(req).execute().use { r ->
-            val bytes = r.body?.bytes() ?: ByteArray(0)
-            if (!r.isSuccessful) throw P2pException(r.code, String(bytes).trim().ifBlank { "HTTP ${r.code}" }.take(200))
-            bytes
+        val target = yggTarget(url)
+        if (target == null) {
+            val req = Request.Builder().url(url).method(method, body.toRequestBody(octet)).build()
+            slowYgg.newCall(req).execute().use { r ->
+                val bytes = r.body?.bytes() ?: ByteArray(0)
+                if (!r.isSuccessful) throw P2pException(r.code, String(bytes).trim().ifBlank { "HTTP ${r.code}" }.take(200))
+                bytes
+            }
+        } else {
+            val localPort = YggNode.ensureForward(com.stayconnect.app.Graph.app, target.first, target.second)
+            YggNode.use(com.stayconnect.app.Graph.app) {
+                val req = Request.Builder().url(forwardedUrl(url, localPort)).method(method, body.toRequestBody(octet)).build()
+                slowYgg.newCall(req).execute().use { r ->
+                    val bytes = r.body?.bytes() ?: ByteArray(0)
+                    if (!r.isSuccessful) throw P2pException(r.code, String(bytes).trim().ifBlank { "HTTP ${r.code}" }.take(200))
+                    bytes
+                }
+            }
         }
     }
 
     suspend fun call(method: String, url: String, body: ByteArray? = null): ByteArray {
-        val exec: suspend () -> ByteArray = {
+        val exec: suspend (String) -> ByteArray = { requestUrl ->
             withContext(Dispatchers.IO) {
                 // OkHttp требует тело у POST/PUT, даже пустое.
                 val payload = body ?: if (method == "POST" || method == "PUT") ByteArray(0) else null
-                val req = Request.Builder().url(url).method(method, payload?.toRequestBody(octet)).build()
-                clientFor(url).newCall(req).execute().use { r ->
+                val req = Request.Builder().url(requestUrl).method(method, payload?.toRequestBody(octet)).build()
+                clientFor(requestUrl).newCall(req).execute().use { r ->
                     val bytes = r.body?.bytes() ?: ByteArray(0)
                     if (!r.isSuccessful) throw P2pException(r.code, String(bytes).trim().ifBlank { "HTTP ${r.code}" }.take(200))
                     bytes
@@ -60,7 +68,12 @@ class P2pClient {
             }
         }
         // Адреса Yggdrasil доступны только через локальный узел: поднимаем его на время запроса.
-        return if (isYggUrl(url)) YggNode.use(com.stayconnect.app.Graph.app) { exec() } else exec()
+        val target = yggTarget(url)
+        if (target == null) return exec(url)
+        val localPort = YggNode.ensureForward(com.stayconnect.app.Graph.app, target.first, target.second)
+        return YggNode.use(com.stayconnect.app.Graph.app) {
+            exec(forwardedUrl(url, localPort))
+        }
     }
 
     fun nodeUrl(ygg: String, port: Int) = "http://[$ygg]:$port"
@@ -131,6 +144,23 @@ class P2pClient {
             val host = url.substringAfter("://").substringBefore('/').substringAfter('[', "").substringBefore(']', "")
             if (host.isEmpty()) return false
             return runCatching { (yggBytes(host)[0].toInt() and 0xfe) == 0x02 }.getOrDefault(false)
+        }
+
+        private fun yggTarget(url: String): Pair<String, Int>? {
+            if (!isYggUrl(url)) return null
+            val authority = url.substringAfter("://").substringBefore('/')
+            val ygg = authority.substringAfter('[').substringBefore(']')
+            val port = authority.substringAfter("]:", "").toIntOrNull()
+                ?: authority.substringAfter(':', "").toIntOrNull()
+                ?: YggNode.STORE_PORT
+            return ygg to port
+        }
+
+        private fun forwardedUrl(url: String, localPort: Int): String {
+            val rest = url.substringAfter("://")
+            val authority = rest.substringBefore('/')
+            val suffix = rest.removePrefix(authority)
+            return "http://127.0.0.1:$localPort$suffix"
         }
     }
 }
