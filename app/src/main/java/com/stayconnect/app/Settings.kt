@@ -126,6 +126,19 @@ class Settings(context: Context) {
         get() = p.getString("notaryInfo", null)
         set(v) = p.edit { putString("notaryInfo", v) }
 
+    /** Whether the elected local notary temporarily owns the active ledger selection. */
+    var electionNotaryOverride: Boolean
+        get() = p.getBoolean("electionNotaryOverride", false)
+        set(v) = p.edit { putBoolean("electionNotaryOverride", v) }
+
+    var electionFallbackNotaryKey: String?
+        get() = p.getString("electionFallbackNotaryKey", null)
+        set(v) = p.edit { putString("electionFallbackNotaryKey", v) }
+
+    var electionFallbackNotaryInfoHex: String?
+        get() = p.getString("electionFallbackNotaryInfo", null)
+        set(v) = p.edit { putString("electionFallbackNotaryInfo", v) }
+
     /** Телефон сам ведёт журнал (нотариус своей сети). */
     var notaryEnabled: Boolean
         get() = p.getBoolean("notaryEnabled", false)

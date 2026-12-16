@@ -28,6 +28,7 @@ import okhttp3.Request
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -47,6 +48,11 @@ object YggNode {
         val address: String? = null,
         val peersUp: Int = 0,
         val bestPeerRttMs: Int? = null,
+        val globalRoot: String? = null,
+        val rootRttMs: Int? = null,
+        val globalPeers: Int = 0,
+        val foreignPeers: Int = 0,
+        val unknownPeers: Int = 0,
         val error: String? = null,
         val transit: Boolean? = null,
     )
@@ -62,6 +68,11 @@ object YggNode {
     private var process: Process? = null
     private var users = 0
     private var stopJob: Job? = null
+    private var lastPeerSummary: String? = null
+    private var lastQualitySummary: String? = null
+    private val lastLoggedPeerRtt = ConcurrentHashMap<String, String>()
+    private var readyLogged = false
+    private var lastReadinessFailureLog = 0L
     @Volatile var persistent = false
     @Volatile var notary = false
 
@@ -134,12 +145,17 @@ object YggNode {
         val exe = File(context.applicationInfo.nativeLibraryDir, "libyggnode.so")
         if (!exe.canExecute()) {
             _status.value = Status(error = str(R.string.s_75097640))
+            AppLog.e(TAG, "tcp_node executable is missing or not executable: ${exe.absolutePath}")
             return@withContext
         }
         val settings = Graph.settings
         val publicPeers = if (settings.yggUsePublicPeers) ensurePeers(context) else null
         val customPeers = parseYggPeerUris(settings.yggManualPeers)
         val peers = buildPeerFile(context, publicPeers, customPeers)
+        AppLog.i(
+            "ygg",
+            "starting node: publicPeers=${settings.yggUsePublicPeers}, manualPeers=${customPeers.size}, target=${settings.yggTargetPeers}",
+        )
         val key = File(context.filesDir, "ygg.key")
         val cmd = mutableListOf(
             exe.absolutePath, "--key", key.absolutePath,
@@ -152,14 +168,27 @@ object YggNode {
         if (settings.yggRespondToPings) cmd += "--ping-replies"
         if (peers != null) cmd += listOf("--peers", peers.absolutePath)
         StorageServer.start(context)
-        val p = ProcessBuilder(cmd).directory(context.filesDir).redirectErrorStream(true).start()
+        val p = try {
+            ProcessBuilder(cmd).directory(context.filesDir).redirectErrorStream(true).start()
+        } catch (e: java.io.IOException) {
+            _status.value = Status(error = e.message ?: "tcp_node failed to start")
+            AppLog.e(TAG, "tcp_node failed to start: ${e.message}")
+            throw e
+        }
         process = p
         _status.value = Status(running = true)
+        lastPeerSummary = null
+        lastQualitySummary = null
+        lastLoggedPeerRtt.clear()
+        readyLogged = false
+        lastReadinessFailureLog = 0L
+        AppLog.i(TAG, "tcp_node started; SOCKS=$SOCKS_PORT, storage=$STORE_PORT")
         scope.launch { readOutput(p) }
     }
 
-    private val peersLine = Regex("""^peers: (\d+)\s+sockets:""")
-    private val peerRttLine = Regex("""\brtt=(\d+)\s+ms\b""")
+    private val peersLine = Regex("""^peers: (\d+)\s+sockets:\s*(\d+)\s+candidates:\s*(\d+)""")
+    private val qualityLine = Regex("""^quality: global root ([^|]+) \| global (\d+) \| other root (\d+) \| unknown (\d+) \| root rtt (.+)$""")
+    private val outboundPeerLine = Regex("""^\s*out \S+\s+key=([0-9a-f]+)\.\. addr=(\S+) rtt=(\?|\d+ ms) up=\d+s$""")
 
     private fun readOutput(p: Process) {
         // При остановке узла поток вывода закрывается и чтение бросает IOException — это штатно,
@@ -168,9 +197,11 @@ object YggNode {
             readLines(p)
         } catch (e: java.io.IOException) {
             Log.i(TAG, "tcp_node output closed: ${e.message}")
+            AppLog.d(TAG, "tcp_node output closed: ${e.message}")
         }
         val code = runCatching { p.waitFor() }.getOrDefault(-1)
         Log.i(TAG, "tcp_node exited with $code")
+        AppLog.i(TAG, "tcp_node exited with code $code")
         if (process === p) {
             process = null
             _status.value = Status(error = if (code == 0) null else str(R.string.s_9a08b7c6, code))
@@ -184,43 +215,88 @@ object YggNode {
                 while (log.size > 200) log.removeFirst()
             }
             if (line.startsWith("device address:")) {
-                _status.value = _status.value.copy(address = line.substringAfter(':').trim())
+                val address = line.substringAfter(':').trim()
+                if (_status.value.address != address) {
+                    _status.value = _status.value.copy(address = address)
+                    AppLog.i(TAG, "overlay address ready: $address")
+                }
             }
             // Режим узла: транзит выключен — узел только подключается и отдаёт своё.
             if (line.startsWith("transit:")) {
                 val on = line.substringAfter(':').trim().startsWith("on")
-                _status.value = _status.value.copy(transit = on)
-                AppLog.i(
-                    "node",
-                    if (on) "транзит включён: узел пересылает чужой трафик"
-                    else "транзит выключен: узел только подключается и отдаёт своё",
-                )
+                if (_status.value.transit != on) {
+                    _status.value = _status.value.copy(transit = on)
+                    AppLog.i(TAG, if (on) "transit forwarding enabled" else "transit forwarding disabled")
+                }
             }
             // Периодическая сводка tcp_node: «peers: N  sockets: M  candidates: K».
             peersLine.find(line)?.let {
+                val summary = "peers=${it.groupValues[1]}, sockets=${it.groupValues[2]}, candidates=${it.groupValues[3]}"
                 _status.value = _status.value.copy(
                     peersUp = it.groupValues[1].toInt(),
-                    bestPeerRttMs = null,
+                    bestPeerRttMs = if (it.groupValues[1] == "0") null else _status.value.bestPeerRttMs,
                 )
+                if (lastPeerSummary != summary) {
+                    lastPeerSummary = summary
+                    AppLog.i(TAG, "network status: $summary")
+                }
             }
-            if (line.trimStart().startsWith("out ")) {
-                peerRttLine.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { rtt ->
+            qualityLine.find(line)?.let {
+                val root = it.groupValues[1].trim().takeUnless { value -> value == "none" }
+                val rootRtt = it.groupValues[5].removeSuffix(" ms").toIntOrNull()
+                _status.value = _status.value.copy(
+                    globalRoot = root,
+                    rootRttMs = rootRtt,
+                    globalPeers = it.groupValues[2].toInt(),
+                    foreignPeers = it.groupValues[3].toInt(),
+                    unknownPeers = it.groupValues[4].toInt(),
+                )
+                if (lastQualitySummary != line) {
+                    lastQualitySummary = line
+                    AppLog.i(TAG, line)
+                }
+            }
+            outboundPeerLine.find(line)?.let {
+                val peer = "${it.groupValues[1]}@${it.groupValues[2]}"
+                val rttText = it.groupValues[3]
+                val rtt = rttText.removeSuffix(" ms").toIntOrNull()
+                if (rtt != null) {
                     val best = _status.value.bestPeerRttMs
                     _status.value = _status.value.copy(bestPeerRttMs = best?.coerceAtMost(rtt) ?: rtt)
                 }
+                if (lastLoggedPeerRtt[peer] != rttText) {
+                    lastLoggedPeerRtt[peer] = rttText
+                    AppLog.i(TAG, "peer $peer RTT: $rttText")
+                }
+            }
+            if (line.contains("error", ignoreCase = true) || line.contains("failed", ignoreCase = true)) {
+                AppLog.w(TAG, line.take(240))
             }
         }
     }
 
     /** Готов, когда известен адрес и слушает SOCKS. Пиры подключаются ещё несколько секунд. */
-    private suspend fun awaitReady(): Boolean = withTimeoutOrNull(30_000) {
-        while (true) {
-            if (process?.isAlive != true) return@withTimeoutOrNull false
-            if (address != null && socksOpen()) return@withTimeoutOrNull true
-            delay(300)
+    private suspend fun awaitReady(): Boolean {
+        val ready = withTimeoutOrNull(30_000) {
+            while (true) {
+                if (process?.isAlive != true) return@withTimeoutOrNull false
+                if (address != null && socksOpen()) return@withTimeoutOrNull true
+                delay(300)
+            }
+            @Suppress("UNREACHABLE_CODE") false
+        } ?: false
+        if (ready && !readyLogged) {
+            readyLogged = true
+            AppLog.i(TAG, "local SOCKS ready; peers currently=${status.value.peersUp}")
+        } else if (!ready && System.currentTimeMillis() - lastReadinessFailureLog >= 30_000) {
+            lastReadinessFailureLog = System.currentTimeMillis()
+            AppLog.w(
+                TAG,
+                "node readiness timed out: running=${status.value.running}, address=${status.value.address}, SOCKS=${socksOpen()}",
+            )
         }
-        @Suppress("UNREACHABLE_CODE") false
-    } ?: false
+        return ready
+    }
 
     private fun socksOpen(): Boolean = runCatching {
         Socket().use { it.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), 300) }
@@ -228,25 +304,35 @@ object YggNode {
     }.getOrDefault(false)
 
     private fun stopLocked() {
+        if (process?.isAlive == true) AppLog.i(TAG, "stopping tcp_node")
         process?.destroy()
         process = null
         StorageServer.stop()
         _status.value = Status()
+        lastPeerSummary = null
+        lastQualitySummary = null
+        lastLoggedPeerRtt.clear()
+        readyLogged = false
     }
 
     /** Список публичных пиров Yggdrasil; на Android нет curl, поэтому качаем сами раз в сутки. */
     private fun ensurePeers(context: Context): File? {
         val file = File(context.filesDir, "peers.json")
-        if (file.isFile && System.currentTimeMillis() - file.lastModified() < 24 * 3600_000L) return file
+        if (file.isFile && System.currentTimeMillis() - file.lastModified() < 24 * 3600_000L) {
+            AppLog.d(TAG, "using cached public peer list")
+            return file
+        }
         return runCatching {
             val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
             client.newCall(Request.Builder().url(PEERS_URL).build()).execute().use { r ->
                 if (!r.isSuccessful) error("HTTP ${r.code}")
                 file.writeBytes(r.body!!.bytes())
             }
+            AppLog.i(TAG, "updated public peer list")
             file
         }.getOrElse {
             Log.w(TAG, "peers list download failed", it)
+            AppLog.w(TAG, "public peer list download failed: ${it.message}")
             file.takeIf { it.isFile }
         }
     }

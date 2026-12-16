@@ -53,6 +53,17 @@ fun YggSettingsSection() {
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(str(R.string.ygg_settings_title), style = MaterialTheme.typography.titleSmall)
+        Text(
+            str(
+                R.string.ygg_network_status,
+                node.error ?: node.address ?: str(if (node.running) R.string.p2p_node_starting else R.string.p2p_node_off),
+                node.peersUp,
+                node.bestPeerRttMs?.let { "$it ms" } ?: "—",
+                node.rootRttMs?.let { "$it ms" } ?: "—",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(str(R.string.ygg_public_peers))

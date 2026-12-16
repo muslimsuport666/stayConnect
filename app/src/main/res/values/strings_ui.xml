@@ -713,7 +713,7 @@
     <string name="ocr_local_on">Local model API is on</string>
     <string name="ocr_local_off">Local model API is off — using OpenRouter</string>
     <string name="notary_title">Notary by election</string>
-    <string name="notary_desc">This phone takes part in notary elections: live nodes vote and the elected one keeps the points ledger. A new vote is held if the notary is silent for more than 10 s, and in any case once a day. Turns the storage node on too.</string>
+    <string name="notary_desc">This phone takes part in notary elections: live nodes vote and the elected one keeps its own points ledger. Separate notary ledgers are not merged. If this is the only reachable node, it can elect itself immediately. P2P data syncs when peers are reachable. Turns the storage node on too.</string>
     <string name="notary_starting">Starting the notary…</string>
     <string name="notary_started">Joined the notary elections</string>
     <string name="notary_stopped">Left the notary elections</string>
@@ -732,6 +732,7 @@
     <string name="p2p_node_starting">Starting node and syncing…</string>
     <string name="p2p_node_off">Node is off</string>
     <string name="ygg_settings_title">Yggdrasil network settings</string>
+    <string name="ygg_network_status">Address: %1$s · peers: %2$d · best peer RTT: %3$s · root RTT: %4$s</string>
     <string name="ygg_public_peers">Use the public peer list</string>
     <string name="ygg_public_peers_description">Fetch known public Yggdrasil peers.</string>
     <string name="ygg_manual_peers">Manual peers</string>
@@ -742,7 +743,7 @@
     <string name="ygg_quality_interval">Quality check (s)</string>
     <string name="ygg_settings_limits">Peers: 1–32 · timeout: 2–30 seconds · quality check: 10–3600 seconds.</string>
     <string name="ygg_ping_replies">Answer Yggdrasil pings</string>
-    <string name="ygg_ping_replies_description">Reply to incoming ICMPv6 echo requests addressed to this node.</string>
+    <string name="ygg_ping_replies_description">The node measures connected-peer RTT and probes the global root. Enable replies so other nodes can ping this phone.</string>
     <string name="ygg_settings_apply">Save and apply</string>
     <string name="ygg_settings_saving">Applying Yggdrasil settings…</string>
     <string name="ygg_settings_applied">Settings saved; the running node was restarted.</string>

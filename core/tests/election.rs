@@ -136,13 +136,29 @@ fn returning_deposed_notary_is_rejected() {
 #[test]
 fn single_node_elects_itself() {
     let a = node(7);
-    let mut cons = Consensus::new(a.1);
-    warm_members(&mut cons, &[a.1]);
-    assert!(cons.needs_election(TE));
-    let e = elect(&[a], &mut cons, TE);
-    assert!(cons.apply_elect(&e, TE));
+    let mut cons = Consensus::with_seed(a.0);
+    let now = T0;
+    cons.heartbeat(now);
+    assert!(cons.needs_election(now));
+    let (_, elect) = cons
+        .vote_self(now)
+        .expect("single node can vote immediately");
+    let e = elect.expect("single-node vote reaches quorum");
+    assert!(cons.apply_elect(&e, now));
     assert_eq!(cons.term(), 1);
     assert!(cons.i_am_notary());
+}
+
+#[test]
+fn multi_node_start_still_requires_uptime() {
+    let a = node(8);
+    let b = node(9);
+    let mut cons = Consensus::with_seed(a.0);
+    let mut peer = Consensus::with_seed(b.0);
+    let now = T0;
+    cons.heartbeat(now);
+    assert!(cons.add_heartbeat(&peer.heartbeat(now), now));
+    assert!(cons.vote_self(now).is_none());
 }
 
 #[test]

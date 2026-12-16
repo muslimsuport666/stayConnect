@@ -83,29 +83,38 @@ object Graph {
         core.load(p2pDao.ledger(core.notaryHex).map { it.raw })
         notaryEngine = core
         YggNode.notary = true
-        // Активную сеть телефона на СВОЮ НЕ переключаем — используем действующую сеть.
-        // Если раньше переключились на свою сеть — возвращаемся к действующей.
-        if (settings.notaryKey == core.notaryHex) {
-            settings.notaryKey = null
-            settings.notaryInfoHex = null
+        if (!settings.electionNotaryOverride) {
+            settings.electionFallbackNotaryKey = settings.notaryKey
+            settings.electionFallbackNotaryInfoHex = settings.notaryInfoHex
+            settings.electionNotaryOverride = true
         }
+        settings.notaryKey = core.notaryHex
+        settings.notaryInfoHex = core.info().toHex()
     }
 
     /**
-     * Этот узел избран нотариусом: запустить движок. Активную сеть телефона не меняем —
-     * он остаётся в действующей сети (журнал общий; перенос записи нотариуса в неё — следующий шаг).
+     * Этот узел избран нотариусом: телефон становится собственным сервером баллов.
+     * Журнал остаётся отдельным от журналов других нотариусов.
      */
     suspend fun becomeNotary() {
         startNotaryEngine()
-        // Не активируем свою сеть и не регистрируемся в ней — остаёмся в действующей сети.
         runCatching { servers.chooseActiveIfNeeded() }
         runCatching { market.refreshLedger() }
+        runCatching { crawler.crawl() }
+            .onFailure { AppLog.w("notary", "P2P sync after election failed: ${it.message}") }
     }
 
     fun stopNotaryEngine() {
         notaryEngine?.close()
         notaryEngine = null
         YggNode.notary = false
+        if (settings.electionNotaryOverride) {
+            settings.notaryKey = settings.electionFallbackNotaryKey
+            settings.notaryInfoHex = settings.electionFallbackNotaryInfoHex
+            settings.electionFallbackNotaryKey = null
+            settings.electionFallbackNotaryInfoHex = null
+            settings.electionNotaryOverride = false
+        }
     }
 
     fun init(context: Context) {

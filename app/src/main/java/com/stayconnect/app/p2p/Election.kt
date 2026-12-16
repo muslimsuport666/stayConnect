@@ -138,7 +138,7 @@ object Election {
         _status.value = Status(true, c.term(), notary?.toHex(), iAm, c.live(now))
         AppLog.d("election", "статус: срок " + c.term() + ", живых узлов " + c.live(now) + (if (iAm) ", я нотариус" else ""))
         if (iAm && Graph.notaryEngine == null) scope.launch { runCatching { Graph.becomeNotary() }.onFailure { Log.w(TAG, "become notary", it) } }
-        if (!iAm && notary != null && Graph.notaryEngine != null) Graph.stopNotaryEngine()
+        if (!iAm && notary != null) Graph.stopNotaryEngine()
     }
 
     private suspend fun peerUrls(): List<String> {

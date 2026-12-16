@@ -713,7 +713,7 @@
     <string name="ocr_local_on">Локальный API включён</string>
     <string name="ocr_local_off">Локальный API выключен — используется OpenRouter</string>
     <string name="notary_title">Нотариус по выборам</string>
-    <string name="notary_desc">Телефон участвует в выборах нотариуса: живые узлы голосуют, избранный ведёт журнал баллов. Перевыборы — если нотариус молчит больше 10 с, и обязательно раз в сутки. Постоянный узел включается тоже.</string>
+    <string name="notary_desc">Телефон участвует в выборах нотариуса: живые узлы голосуют, избранный ведёт собственный журнал баллов. Журналы разных нотариусов не объединяются. Если телефон — единственный доступный узел, он может сразу избрать себя. P2P-данные синхронизируются, когда доступны другие узлы. Постоянный узел включается тоже.</string>
     <string name="notary_starting">Запуск нотариуса…</string>
     <string name="notary_started">Телефон участвует в выборах нотариуса</string>
     <string name="notary_stopped">Телефон вышел из выборов нотариуса</string>
@@ -732,6 +732,7 @@
     <string name="p2p_node_starting">Запускаю ноду и синхронизирую данные…</string>
     <string name="p2p_node_off">Нода выключена</string>
     <string name="ygg_settings_title">Настройки сети Yggdrasil</string>
+    <string name="ygg_network_status">Адрес: %1$s · узлов: %2$d · лучший ping узла: %3$s · ping корня: %4$s</string>
     <string name="ygg_public_peers">Использовать публичный список узлов</string>
     <string name="ygg_public_peers_description">Загружать известные публичные узлы Yggdrasil.</string>
     <string name="ygg_manual_peers">Узлы вручную</string>
@@ -742,7 +743,7 @@
     <string name="ygg_quality_interval">Проверка качества (с)</string>
     <string name="ygg_settings_limits">Узлов: 1–32 · таймаут: 2–30 секунд · проверка качества: 10–3600 секунд.</string>
     <string name="ygg_ping_replies">Отвечать на ping Yggdrasil</string>
-    <string name="ygg_ping_replies_description">Отвечать на входящие ICMPv6 echo-запросы, адресованные этому узлу.</string>
+    <string name="ygg_ping_replies_description">Нода измеряет RTT подключённых узлов и проверяет корень сети. Включите ответы, чтобы другие узлы могли пинговать телефон.</string>
     <string name="ygg_settings_apply">Сохранить и применить</string>
     <string name="ygg_settings_saving">Применяю настройки Yggdrasil…</string>
     <string name="ygg_settings_applied">Настройки сохранены, работающая нода перезапущена.</string>
