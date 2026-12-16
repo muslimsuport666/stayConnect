@@ -299,8 +299,30 @@ object YggNode {
     }
 
     private fun socksOpen(): Boolean = runCatching {
-        Socket().use { it.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), 300) }
-        true
+        Socket().use { socket ->
+            socket.soTimeout = 1000
+            socket.connect(InetSocketAddress("127.0.0.1", SOCKS_PORT), 300)
+
+            val output = socket.getOutputStream()
+            val input = socket.getInputStream()
+
+            output.write(byteArrayOf(5, 1, 0))
+            output.flush()
+            val greeting = input.readNBytes(2)
+            if (!greeting.contentEquals(byteArrayOf(5, 0))) return@runCatching false
+
+            val destination = java.net.InetAddress.getByName("200::1").address
+            val request = byteArrayOf(5, 1, 0, 4) +
+                destination +
+                byteArrayOf(0, 1)
+            output.write(request)
+            output.flush()
+
+            val response = input.readNBytes(22)
+            response.size == 22 &&
+                response[0] == 5.toByte() &&
+                response[3] == 4.toByte()
+        }
     }.getOrDefault(false)
 
     private fun stopLocked() {
