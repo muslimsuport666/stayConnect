@@ -47,7 +47,7 @@ class Settings(context: Context) {
 
     var wigleToken: String
         get() = p.getString("wigleToken", null)?.let {
-            runCatching { String(KeystoreBox.open(it)) }.getOrDefault("")
+            String(KeystoreBox.open(it), Charsets.UTF_8)
         }.orEmpty()
         set(v) = p.edit {
             if (v.isBlank()) remove("wigleToken") else putString("wigleToken", KeystoreBox.seal(v.trim().toByteArray()))
@@ -57,7 +57,7 @@ class Settings(context: Context) {
 
     /** Свой ключ OpenRouter: если задан, фото распознаются напрямую, минуя сервер. */
     var openRouterKey: String
-        get() = p.getString("orKey", null)?.let { runCatching { String(KeystoreBox.open(it)) }.getOrDefault("") }.orEmpty()
+        get() = p.getString("orKey", null)?.let { String(KeystoreBox.open(it), Charsets.UTF_8) }.orEmpty()
         set(v) = p.edit { if (v.isBlank()) remove("orKey") else putString("orKey", KeystoreBox.seal(v.trim().toByteArray())) }
 
     /** Модель для распознавания (id OpenRouter или имя локальной модели). */
@@ -69,6 +69,11 @@ class Settings(context: Context) {
     var ocrBaseUrl: String
         get() = p.getString("ocrBaseUrl", "").orEmpty()
         set(v) = p.edit { putString("ocrBaseUrl", v.trim().trimEnd('/')) }
+
+    /** Разрешать отправку снимков узлам распознавания в P2P-сети. */
+    var ocrNetworkEnabled: Boolean
+        get() = p.getBoolean("ocrNetworkEnabled", false)
+        set(v) = p.edit { putBoolean("ocrNetworkEnabled", v) }
 
     /** Запрашивать строгий JSON (response_format). Выключить для локальных моделей без его поддержки. */
     var ocrStructured: Boolean
@@ -101,7 +106,7 @@ class Settings(context: Context) {
 
     /** Согласие отправлять снимки роутеров в библиотеку знаний на сервере. */
     var libraryShare: Boolean
-        get() = p.getBoolean("libraryShare", true)
+        get() = p.getBoolean("libraryShare", false)
         set(v) = p.edit { putBoolean("libraryShare", v) }
 
     var ocrPrefilter: Boolean
@@ -128,13 +133,28 @@ class Settings(context: Context) {
 
     /** Секретный ключ нотариуса этого телефона (hex 32-байтный seed Ed25519). Его публичная часть — ключ сети. */
     var notaryOwnSeed: String?
-        get() = p.getString("notaryOwnSeed", null)
-        set(v) = p.edit { putString("notaryOwnSeed", v) }
+        get() = getSeedSecret("notaryOwnSeed")
+        set(v) = setSeedSecret("notaryOwnSeed", v)
 
     /** Ключ узла для выборов нотариуса (hex seed Ed25519): им подписываются пульс и голоса. */
     var electionSeed: String?
-        get() = p.getString("electionSeed", null)
-        set(v) = p.edit { putString("electionSeed", v) }
+        get() = getSeedSecret("electionSeed")
+        set(v) = setSeedSecret("electionSeed", v)
+
+    private fun getSeedSecret(key: String): String? {
+        val stored = p.getString(key, null) ?: return null
+        if (stored.startsWith(ENCRYPTED_SEED_PREFIX)) {
+            return String(KeystoreBox.open(stored.removePrefix(ENCRYPTED_SEED_PREFIX)), Charsets.UTF_8)
+        }
+        val sealed = ENCRYPTED_SEED_PREFIX + KeystoreBox.seal(stored.toByteArray(Charsets.UTF_8))
+        check(p.edit().putString(key, sealed).commit()) { "Could not persist encrypted setting: $key" }
+        return stored
+    }
+
+    private fun setSeedSecret(key: String, value: String?) = p.edit {
+        if (value == null) remove(key)
+        else putString(key, ENCRYPTED_SEED_PREFIX + KeystoreBox.seal(value.toByteArray(Charsets.UTF_8)))
+    }
 
     /** Сети баллов (ключи нотариусов), где это устройство уже зарегистрировано: «ключ|мой id». */
     var registeredNotaries: Set<String>
@@ -189,6 +209,8 @@ class Settings(context: Context) {
         set(v) = p.edit { putString("libraryStop", v) }
 
     companion object {
+        private const val ENCRYPTED_SEED_PREFIX = "enc:"
+
         /** Язык по умолчанию, пока пользователь не выбрал свой. */
         const val DEFAULT_LANGUAGE = "ru"
     }

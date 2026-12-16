@@ -125,7 +125,7 @@
     <string name="s_2b9e32fe">error: %1$s</string>
     <string name="s_2bb71fc6">from %1$s</string>
     <string name="s_2be0d174">Contact name, start of key or key</string>
-    <string name="s_2c815832">Photos are now recognized by your server with its key. Enter your own OpenRouter key so the phone\u0020</string>
+    <string name="s_2c815832">Photos are sent to a network OCR node only when you enable network OCR. Configure your own API so the phone\u0020</string>
     <string name="s_2d3f73a3">Connecting…</string>
     <string name="s_2d9691b9">The node starts when the network is crawled</string>
     <string name="s_2d97568b">Networks found: %1$s · with sticker: %2$s · without Wi-Fi data: %3$s · errors: %4$s</string>
@@ -138,8 +138,8 @@
     <string name="s_2f9498f8">No guardian nodes available: check the server and crawl the network</string>
     <string name="s_3069a702">Manufacture date</string>
     <string name="s_314cf09e">Allow photo access</string>
-    <string name="s_31842b65">calls OpenRouter directly — photos then do not pass through the node, and you pay from your account.</string>
-    <string name="s_31d11b42">Photos go straight to OpenRouter with your key (only to providers that do not store data).</string>
+    <string name="s_31842b65">processes photos directly instead of sending them to a network node.</string>
+    <string name="s_31d11b42">Photos go directly to your configured API.</string>
     <string name="s_32151aae">Take a photo of the router</string>
     <string name="s_32ae4167">the phone firmware failed the Verified Boot check</string>
     <string name="s_330496c7">Use</string>
@@ -213,7 +213,7 @@
     <string name="s_503e6b2a">Password:\u0020</string>
     <string name="s_506b2e26">The new password did not work either — nothing is published</string>
     <string name="s_51483249">Without permission the nearby list is unavailable</string>
-    <string name="s_51d95ade">Text recognition needs your own OpenRouter key (Profile) or a network node with a key. Without them only Wi-Fi QR codes in photos are found.</string>
+    <string name="s_51d95ade">Text recognition needs your own API or explicitly enabled network OCR. Without them only Wi-Fi QR codes in photos are found.</string>
     <string name="s_51f01450">This is not a Wi-Fi QR code or a stayConnect key</string>
     <string name="s_52890ed9">Selected</string>
     <string name="s_52d12024">Point the camera at the contact\'s key QR code</string>
@@ -703,6 +703,9 @@
     <string name="field_wifi_password">Wi-Fi password</string>
     <string name="ocr_local_title">Local model (your API)</string>
     <string name="ocr_local_help">Point to an OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM). The phone sends photos straight there, bypassing OpenRouter and the network. The model must read images. A key is optional.</string>
+    <string name="ocr_network_title">Allow network OCR</string>
+    <string name="ocr_network_desc">When enabled, router photos are sent to an available P2P node for recognition. The node may use its own cloud model.</string>
+    <string name="ocr_network_disabled">Network OCR is off. Configure your own API or enable network OCR to recognize photos.</string>
     <string name="ocr_local_url">API address (…/v1)</string>
     <string name="ocr_model_name">Model name</string>
     <string name="ocr_structured">Strict JSON (response_format)</string>

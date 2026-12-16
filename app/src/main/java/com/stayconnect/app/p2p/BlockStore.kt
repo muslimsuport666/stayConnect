@@ -44,8 +44,11 @@ class BlockStore(context: Context, private val dao: P2pDao, private val allow: (
     /** Проверяет подпись и сохраняет, если версия новее известной. Возвращает разобранный блок или null. */
     suspend fun put(raw: ByteArray): RecordBlock? {
         val rec = RecordBlock.parse(raw)
+        if (!allow(rec.owner)) throw IllegalStateException(str(R.string.s_be734bb3))
         val id = rec.id.toHex()
         val old = dao.catalog(id)
+        if (old != null && old.owner != rec.owner.toHex()) return null
+        if (rec.version > System.currentTimeMillis() + 10 * 60 * 1000) return null
         if (old != null && old.version >= rec.version) return null
         val cid = rec.cid.toHex()
         writeBlock(cid, raw)
@@ -58,13 +61,14 @@ class BlockStore(context: Context, private val dao: P2pDao, private val allow: (
             )
         )
         if (old != null && old.cid != cid) deleteBlock(old.cid)
-        dao.upsertObject(ObjectEntity(id, "SCR1", cid, rec.version, rec.owner.toHex(), System.currentTimeMillis(), opened = true))
+        val magic = if (raw.size >= 4) String(raw, 0, 4) else "SCR1"
+        dao.upsertObject(ObjectEntity(id, magic, cid, rec.version, rec.owner.toHex(), System.currentTimeMillis(), opened = true))
         return rec
     }
 
     /** Любой объект сети. Возвращает true, если он новый (или новее известного). */
     suspend fun putAny(raw: ByteArray): Boolean {
-        if (raw.size >= 4 && String(raw, 0, 4) == "SCR1") return put(raw) != null
+        if (raw.size >= 4 && (String(raw, 0, 4) == "SCR1" || String(raw, 0, 4) == "SCR2")) return put(raw) != null
         val obj = NetObject.parse(raw)
         // Замеры сигнала (SCM1) подписаны одноразовым ключом: автор не виден, проверять некого.
         if (obj.magic != "SCM1" && !allow(obj.signer)) throw IllegalStateException(str(R.string.s_be734bb3))

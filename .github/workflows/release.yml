@@ -40,13 +40,20 @@ jobs:
           unzip -q "$RUNNER_TEMP/android-cmdline.zip" -d "$ANDROID_SDK_ROOT/cmdline-tools"
           mv "$ANDROID_SDK_ROOT/cmdline-tools/cmdline-tools" "$ANDROID_SDK_ROOT/cmdline-tools/latest"
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
 
-      - name: Restore Android signing key
-        uses: actions/cache@v4
-        with:
-          path: .signing/release.jks
-          key: stayconnect-release-keystore-v1
+      - name: Build Android JNI binaries from source
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          git clone --filter=blob:none https://github.com/vasil646srb/yggdrasil-lite.git "$RUNNER_TEMP/yggdrasil-lite"
+          git -C "$RUNNER_TEMP/yggdrasil-lite" checkout --detach 7f3c80ad8dbe98e69b9aacee427bd24688e11277
+          git -C "$RUNNER_TEMP/yggdrasil-lite" apply "$GITHUB_WORKSPACE/scripts/patches/yggdrasil-lite-socks.patch"
+          export YGG="$RUNNER_TEMP/yggdrasil-lite"
+          export NDK="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
+          ./scripts/build-core.sh
+          ./scripts/build-ygg.sh
 
       - name: Prepare Android signing key
         env:
@@ -55,32 +62,16 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/.signing"
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] ||
-             [ -z "$ANDROID_KEYSTORE_PASSWORD" ] ||
-             [ -z "$ANDROID_KEY_ALIAS" ] ||
-             [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            if [ ! -f "$GITHUB_WORKSPACE/.signing/release.jks" ]; then
-              keytool -genkeypair \
-                -noprompt \
-                -keystore "$GITHUB_WORKSPACE/.signing/release.jks" \
-                -storepass "stayconnect-release" \
-                -keypass "stayconnect-release" \
-                -alias "stayconnect-release" \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=stayConnect, OU=Android, O=stayConnect, L=Unknown, S=Unknown, C=Unknown"
-            fi
-            echo "ANDROID_KEYSTORE_FILE=$GITHUB_WORKSPACE/.signing/release.jks" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=stayconnect-release" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=stayconnect-release" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=stayconnect-release" >> "$GITHUB_ENV"
-            echo "::warning::Repository signing secrets are not configured; using the persisted workflow signing key."
-          else
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
-            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          fi
+          set -euo pipefail
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] || { echo "ANDROID_KEYSTORE_BASE64 is required"; exit 1; }
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || { echo "ANDROID_KEYSTORE_PASSWORD is required"; exit 1; }
+          [ -n "$ANDROID_KEY_ALIAS" ] || { echo "ANDROID_KEY_ALIAS is required"; exit 1; }
+          [ -n "$ANDROID_KEY_PASSWORD" ] || { echo "ANDROID_KEY_PASSWORD is required"; exit 1; }
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Set release version
         id: version
@@ -96,7 +87,7 @@ jobs:
             -PreleaseVersionName=${{ steps.version.outputs.name }}
           apk="$(find app/build/outputs/apk/release -maxdepth 1 -name 'app-release*.apk' -print -quit)"
           test -n "$apk"
-          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --verbose "$apk"
           cp "$apk" \
             "dist/stayconnect-android-${{ steps.version.outputs.name }}.apk"
 
@@ -109,6 +100,9 @@ jobs:
             dist/stayconnect-scserver-linux-x86_64 \
             dist/stayconnect-sctracker-linux-x86_64 \
             dist/stayconnect-tcp-node-linux-x86_64 \
+            dist/stayconnect-yggdrasil-lite-source.tar.gz \
+            dist/stayconnect-yggdrasil-lite-socks.patch \
+            dist/stayconnect-yggdrasil-lite-MPL-2.0.txt \
             "dist/stayconnect-android-${{ steps.version.outputs.name }}.apk" \
             --target "$GITHUB_SHA" \
             --title "stayConnect ${{ steps.version.outputs.name }}" \

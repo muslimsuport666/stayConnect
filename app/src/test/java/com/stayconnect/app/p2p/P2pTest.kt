@@ -28,6 +28,22 @@ class P2pTest {
     }
 
     @Test
+    fun shamirResamplesZeroLeadingCoefficient() {
+        val random = object : SecureRandom() {
+            var calls = 0
+
+            override fun nextBytes(bytes: ByteArray) {
+                calls++
+                bytes.fill(if (calls == 1) 0 else 1)
+            }
+        }
+
+        Shamir.split(byteArrayOf(7), 2, 2, random)
+
+        assertEquals(2, random.calls)
+    }
+
+    @Test
     fun varintAndFieldsRoundTrip() {
         val w = BinWriter().uv(0).uv(127).uv(128).uv(300).uv(Long.MAX_VALUE).i32(-5).u64(-1L).str("сеть")
         val r = BinReader(w.toByteArray())

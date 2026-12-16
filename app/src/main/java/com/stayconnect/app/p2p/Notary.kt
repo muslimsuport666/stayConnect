@@ -216,8 +216,6 @@ class NotaryClient(
                 synchronized(failLock) { failed[base] = System.currentTimeMillis() }
                 registry.report(base, false)
                 last = e
-            } catch (e: WrongNetwork) {
-                last = e
             }
         }
         throw last ?: IllegalStateException(str(R.string.s_8afa9033))
@@ -227,7 +225,6 @@ class NotaryClient(
         code == 502 || code == 503 || code == 504 ||
             (code == 404 && message in setOf("HTTP 404", "notary unavailable", "not a notary", "not found"))
 
-    private class WrongNetwork(message: String) : Exception(message)
 
     /** Если активная сеть — наш собственный нотариус на телефоне, обращаемся к движку напрямую (без сети). */
     private fun localEngine(): NotaryCore? =
@@ -244,11 +241,7 @@ class NotaryClient(
             return info
         }
         val raw = anyServer { url ->
-            client.call("GET", "$url/n/v1/info").also { r ->
-                val key = r.copyOfRange(0, 32).toHex()
-                val active = settings.notaryKey
-                if (active != null && key != active) throw WrongNetwork(str(R.string.s_78b3ebec, url))
-            }
+            client.call("GET", "$url/n/v1/info")
         }
         val info = parseInfo(raw)
         if (settings.notaryKey == null) settings.notaryKey = info.key.toHex()

@@ -161,7 +161,8 @@ class Market(
             }.also { if (it.size < k) error(str(R.string.s_face2a6c, it.size, n, k)) }
         }
 
-        val bssid = network.bssid.takeIf { it.isNotBlank() }?.split(':')?.map { it.toInt(16).toByte() }?.toByteArray() ?: ByteArray(0)
+        require(network.bssid.isNotBlank()) { str(R.string.csv_nothing, 0) }
+        val bssid = network.bssid.split(':').map { it.toInt(16).toByte() }.toByteArray()
         val flags = (if (network.hidden) 1 else 0) or (if (network.hasLocation) 2 else 0)
         val rec = RecordBlock.build(
             me, recordId, System.currentTimeMillis(), flags, network.security.ordinal, network.ssid, bssid,

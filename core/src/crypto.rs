@@ -53,8 +53,8 @@ pub fn ed_pub(seed: &[u8; 32]) -> [u8; 32] {
 }
 
 /// 16 случайных байт (для одноразового challenge).
-pub fn rand16() -> [u8; 16] {
+pub fn rand16() -> Result<[u8; 16], getrandom::Error> {
     let mut b = [0u8; 16];
-    let _ = getrandom::getrandom(&mut b);
-    b
+    getrandom::getrandom(&mut b)?;
+    Ok(b)
 }

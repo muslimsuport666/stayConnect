@@ -102,7 +102,7 @@ private fun AppRoot(shared: Intent?, onSharedHandled: () -> Unit) {
     val vm: MainViewModel = viewModel()
     val servers by vm.serverList.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    val activeServers = servers.filter { it.enabled && it.notaryKey == vm.activeNotary }
+    val activeServers = servers.filter { it.enabled }
     val hasActiveServer = activeServers.any { it.online }
     var previousConnection by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(hasActiveServer, activeServers.isNotEmpty()) {

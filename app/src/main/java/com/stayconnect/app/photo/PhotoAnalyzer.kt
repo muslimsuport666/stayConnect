@@ -26,7 +26,7 @@ import com.google.zxing.common.HybridBinarizer
 import com.stayconnect.app.Graph
 import com.stayconnect.app.Settings
 import com.stayconnect.app.data.WifiSecurity
-import com.stayconnect.app.net.Api
+import com.stayconnect.app.net.ApiException
 import com.stayconnect.app.wifi.WifiQr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -68,7 +68,6 @@ sealed interface Analysis {
  */
 class PhotoAnalyzer(
     private val context: Context,
-    private val api: Api,
     private val settings: Settings,
 ) {
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
@@ -88,9 +87,15 @@ class PhotoAnalyzer(
             bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it)
             it.toByteArray()
         }
-        // Свой ключ или свой адрес API (локальная модель) — напрямую; иначе узлы сети, затем сервер.
+        // Свой API используется напрямую; отправка снимка узлу сети требует отдельного согласия.
         val resp = if (settings.openRouterKey.isNotBlank() || settings.ocrBaseUrl.isNotBlank()) Graph.openRouter.extract(jpeg)
-        else runCatching { OcrService.extractViaNetwork(jpeg) }.getOrNull() ?: api.extract(jpeg)
+        else {
+            if (!settings.ocrNetworkEnabled) {
+                throw ApiException(0, str(R.string.ocr_network_disabled))
+            }
+            OcrService.extractViaNetwork(jpeg)
+                ?: throw ApiException(503, str(R.string.s_a50a01f6))
+        }
         Knowledge.offer(context, uri, meta, resp)
         val networks = resp.networks.mapNotNull { n ->
             val ssid = n.ssid.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null

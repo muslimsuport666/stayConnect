@@ -80,7 +80,7 @@ fun TopStatus(vm: MainViewModel, onClick: () -> Unit) {
                     )
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 } else {
-                    val online = servers.count { it.enabled && it.online && it.notaryKey == vm.activeNotary }
+                    val online = servers.count { it.enabled && it.online }
                     Text(
                         if (online > 0) str(R.string.s_5b701c03, online) else str(R.string.s_8a68caff),
                         style = MaterialTheme.typography.labelMedium,

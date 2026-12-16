@@ -72,7 +72,10 @@ CSV reading detects comma, semicolon, or tab separators and supports UTF-8 and W
 
 ### P2P storage
 
-The app can run a Yggdrasil node through `tcp_node/libyggnode.so`. Storage blocks are addressed by SHA-256 CID and copied between peers. Blocks and node announcements are verified before use.
+The Android app can run a Yggdrasil node through `tcp_node`, packaged as
+`libyggnode.so` because Android launches it from `nativeLibraryDir`. Storage blocks
+are addressed by SHA-256 CID and copied between peers. Blocks and node announcements
+are verified before use.
 
 The Android app supports a long-lived foreground storage node, but the node mode is optional.
 
@@ -115,7 +118,15 @@ Build the Android JNI library:
 ./scripts/build-core.sh
 ```
 
-The script builds ARM64 and ARMv7 libraries and copies them into `app/src/main/jniLibs/`.
+For the Yggdrasil process, check out the pinned source commit from [NOTICE](./NOTICE),
+apply `scripts/patches/yggdrasil-lite-socks.patch`, then run:
+
+```bash
+YGG=/path/to/patched/yggdrasil-lite ./scripts/build-ygg.sh
+```
+
+Both scripts build ARM64 and ARMv7 native binaries into the ignored
+`app/src/main/jniLibs/` directory. The Android release workflow builds them from source.
 
 ## Linux server
 
@@ -123,7 +134,7 @@ The release bundle contains:
 
 - `stayconnect-scserver-linux-x86_64`
 - `stayconnect-sctracker-linux-x86_64`
-- `stayconnect-tcp_node-linux-x86_64`
+- `stayconnect-tcp-node-linux-x86_64`
 - Linux server setup documentation
 
 The server supports:
@@ -238,13 +249,6 @@ cargo test
 cargo test --features ygg-ng-tracker,server-quorum
 ```
 
-Run tests for the Go server package:
-
-```bash
-cd server
-go test ./...
-```
-
 Run rainbow-table tests:
 
 ```bash
@@ -254,7 +258,6 @@ cargo test
 
 ## Known implementation boundaries
 
-- The `server/` package is legacy Go code and is not the same binary as the Rust `scserver` release.
 - Distributed admin-group keys are currently implemented as ledger protocol structures. Threshold or multi-admin signing policy may still require future protocol work.
 - Hardware attestation is available in some Android/server paths but is not the default trusted setup for all deployments.
 - P2P and ledger storage are separate state domains.
@@ -276,4 +279,6 @@ For reproducible Android updates, keep and protect the original release keystore
 
 ## License
 
-stayConnect components declare MPL-2.0 in their Rust packages and in the Linux release bundle. Keep third-party licenses and source provenance when distributing binaries.
+stayConnect source is licensed under MPL-2.0; see [LICENSE](./LICENSE). The release publishes
+the pinned Yggdrasil-lite source archive, local SOCKS patch, license text, and source provenance
+alongside the Android APK and Linux binaries.

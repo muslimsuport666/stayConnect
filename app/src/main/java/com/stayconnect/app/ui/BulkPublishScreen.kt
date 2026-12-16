@@ -79,7 +79,7 @@ fun BulkPublishScreen(vm: MainViewModel, onBack: () -> Unit) {
     val byUuid = remember(published) { published.associateBy { it.uuid } }
     val mine = remember(networks, byUuid) {
         (networks ?: emptyList())
-            .filter { it.owner == vm.me && it.dataKey != null }
+            .filter { it.owner == vm.me && it.dataKey != null && it.bssid.isNotBlank() }
             .map { it to stateOf(it, byUuid[it.uuid]) }
             .sortedBy { it.second.ordinal }
     }

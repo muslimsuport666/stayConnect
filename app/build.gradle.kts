@@ -10,12 +10,12 @@ plugins {
 
 android {
     namespace = "com.stayconnect.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.stayconnect.app"
         minSdk = 29
-        targetSdk = 35
+        targetSdk = 36
         versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull() ?: 54
         versionName = providers.gradleProperty("releaseVersionName").orNull ?: "7.7"
     }
@@ -59,10 +59,9 @@ android {
     packaging {
         // tcp_node запускается как процесс, поэтому .so должен распаковываться на диск.
         jniLibs.useLegacyPackaging = true
+        resources.merges += setOf("META-INF/**/LICENSE*", "META-INF/**/NOTICE*")
         resources.excludes += setOf(
             "META-INF/*.version",
-            "META-INF/**/LICENSE*",
-            "META-INF/NOTICE*",
             "kotlin/**",
             "DebugProbesKt.bin",
         )
@@ -76,9 +75,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
     }
@@ -87,6 +83,21 @@ android {
         unitTests.isReturnDefaultValues = true
     }
 }
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+val generatedLicenseAssets = layout.buildDirectory.dir("generated/licenseAssets")
+android.sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets)
+val copyProjectLicenses by tasks.registering(Copy::class) {
+    from(rootProject.file("LICENSE")) { rename { "MPL-2.0.txt" } }
+    from(rootProject.file("NOTICE")) { rename { "THIRD_PARTY_NOTICES.txt" } }
+    into(generatedLicenseAssets.map { it.dir("licenses") })
+}
+tasks.named("preBuild").configure { dependsOn(copyProjectLicenses) }
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")

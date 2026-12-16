@@ -33,9 +33,9 @@ object Shamir {
         val shares = (1..n).associateWith { ByteArray(secret.size) }
         val coeffs = ByteArray(k - 1)
         for (pos in secret.indices) {
-            random.nextBytes(coeffs)
-            // Старший коэффициент не должен быть нулём, иначе степень многочлена падает.
-            if (k > 1 && coeffs[k - 2].toInt() == 0) coeffs[k - 2] = 1
+            do {
+                random.nextBytes(coeffs)
+            } while (k > 1 && coeffs[k - 2].toInt() == 0)
             for ((x, share) in shares) {
                 // Схема Горнера: a0 + a1*x + ... + a(k-1)*x^(k-1)
                 var y = 0

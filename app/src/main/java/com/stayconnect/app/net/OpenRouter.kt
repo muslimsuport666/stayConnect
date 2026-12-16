@@ -5,6 +5,7 @@ import com.stayconnect.app.str
 
 import android.content.Context
 import com.stayconnect.app.Settings
+import com.stayconnect.app.p2p.P2pClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -54,7 +55,11 @@ data class KeyInfo(val label: String, val usage: Double, val limit: Double?) {
  * Промпт и схема ответа соответствуют формату серверной библиотеки.
  */
 class OpenRouterClient(private val context: Context, private val settings: Settings) {
-    private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(150, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder()
+        .addNetworkInterceptor(P2pClient.cleartextGuard)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(150, TimeUnit.SECONDS)
+        .build()
     /** Пусто в настройках — облако OpenRouter; иначе свой OpenAI-совместимый адрес (локальная модель). */
     private val isOpenRouter get() = settings.ocrBaseUrl.isBlank()
     private val base get() = settings.ocrBaseUrl.ifBlank { DEFAULT_BASE }

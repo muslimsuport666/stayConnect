@@ -36,6 +36,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             runCatching { Graph.notary.info() }
             runCatching { Graph.market.refreshLedger() }
             runCatching { Graph.dist.update() }
+            runCatching { Graph.crawler.crawl() }
+                .onFailure { AppLog.w("sync", "P2P database crawl failed: " + it.message) }
             Graph.sync.syncNow().getOrThrow()
             // Старые замеры чистим в фоне: пока приложение не открывают, таблица растёт сама.
             runCatching {

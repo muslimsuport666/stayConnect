@@ -3,6 +3,7 @@ package com.stayconnect.app.p2p
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -17,7 +18,11 @@ data class IndexItem(val id: ByteArray, val cid: ByteArray, val version: Long)
 
 /** HTTP поверх Yggdrasil: все запросы к адресам 200::/7 идут через SOCKS локального узла. */
 class P2pClient {
-    private val direct = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+    private val direct = OkHttpClient.Builder()
+        .addNetworkInterceptor(cleartextGuard)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
     private val viaYgg = direct.newBuilder()
         .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", YggNode.SOCKS_PORT)))
         // Узел оверлея либо отвечает сразу, либо его нет: дольше 12 секунд ждать бессмысленно,
@@ -85,6 +90,42 @@ class P2pClient {
     suspend fun release(base: String, req: ByteArray): ByteArray = call("POST", "$base/p2p/v1/release", req)
 
     companion object {
+        internal val cleartextGuard = Interceptor { chain ->
+            val url = chain.request().url
+            if (url.isHttps || allowsCleartextHost(url.host)) {
+                chain.proceed(chain.request())
+            } else {
+                throw IOException("Cleartext HTTP is only allowed for Yggdrasil or private LAN addresses")
+            }
+        }
+
+        fun allowsCleartextHost(host: String): Boolean {
+            if (host.equals("localhost", ignoreCase = true)) return true
+            if (':' !in host) {
+                val octets = host.split('.')
+                if (octets.size != 4 || octets.any { it.isEmpty() || it.any { c -> !c.isDigit() } }) return false
+                val address = octets.map { it.toIntOrNull()?.takeIf { value -> value in 0..255 } ?: return false }
+                val first = address[0]
+                val second = address[1]
+                return first == 10 ||
+                    first == 172 && second in 16..31 ||
+                    first == 192 && second == 168 ||
+                    first == 169 && second == 254 ||
+                    first == 127
+            }
+
+            val bytes = runCatching { java.net.InetAddress.getByName(host).address }.getOrNull()
+                ?: return false
+            if (bytes.size != 16) return false
+            val first = bytes[0].toInt() and 0xff
+            val second = bytes[1].toInt() and 0xff
+            val yggdrasil = first and 0xfe == 0x02
+            val uniqueLocal = first and 0xfe == 0xfc
+            val linkLocal = first == 0xfe && second and 0xc0 == 0x80
+            val loopback = bytes.take(15).all { it == 0.toByte() } && bytes[15] == 1.toByte()
+            return yggdrasil || uniqueLocal || linkLocal || loopback
+        }
+
         /** http://[2xx:…]:port или http://[3xx:…]:port — адрес в сети Yggdrasil. */
         fun isYggUrl(url: String): Boolean {
             val host = url.substringAfter("://").substringBefore('/').substringAfter('[', "").substringBefore(']', "")

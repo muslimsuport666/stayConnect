@@ -113,14 +113,20 @@ pub extern "system" fn Java_com_stayconnect_app_p2p_NotaryCore_ninfo(
 
 #[no_mangle]
 pub extern "system" fn Java_com_stayconnect_app_p2p_NotaryCore_nchallenge(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
 ) -> jbyteArray {
-    let out = unsafe { engine(handle) }.challenge();
-    env.byte_array_from_slice(&out)
-        .map(|a| a.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    match unsafe { engine(handle) }.challenge() {
+        Ok(out) => env
+            .byte_array_from_slice(&out)
+            .map(|a| a.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/SecurityException", error.to_string());
+            std::ptr::null_mut()
+        }
+    }
 }
 
 #[no_mangle]

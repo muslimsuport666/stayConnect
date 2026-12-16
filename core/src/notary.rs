@@ -22,7 +22,6 @@ const USE_REWARD: u32 = 10;
 const USE_REWARDS_PER_DAY: i32 = 100;
 const MEMBER_PRICE: u32 = 100;
 const REPORTS_TO_STALE: usize = 2;
-const FIXED_PRICE: u32 = 0; // 0: публикатор задаёт цену (10 с согласием, 1 без)
 const OCR_REWARD: u32 = 1;
 const OCR_REWARDS_PER_DAY: i32 = 50;
 const OPEN_PASSWORDS: bool = false;
@@ -373,16 +372,16 @@ impl Engine {
     }
 
     /// /n/v1/challenge — одноразовый nonce (доверительный режим), формат bytes(len+data).
-    pub fn challenge(&self) -> Vec<u8> {
+    pub fn challenge(&self) -> Result<Vec<u8>, getrandom::Error> {
         let mut b = Vec::with_capacity(24);
-        b.extend_from_slice(&crypto::rand16());
+        b.extend_from_slice(&crypto::rand16()?);
         let ms = now_millis() as u64;
         for i in (0..8).rev() {
             b.push((ms >> (8 * i)) as u8);
         }
         let mut w = crate::binfmt::Writer::new();
         w.bytes(&b);
-        w.into_vec()
+        Ok(w.into_vec())
     }
 
     fn account_exists(&self, hex: &str) -> bool {
@@ -731,9 +730,6 @@ impl Engine {
                 self.active_actor_device(actor_hex)?;
                 if price == 0 || price > MAX_PRICE {
                     return Err(reject(400, "price out of range"));
-                }
-                if FIXED_PRICE > 0 && price != FIXED_PRICE {
-                    return Err(reject(400, "the price is fixed"));
                 }
                 match self.market.get_mut(&record_id) {
                     Some(m) => {

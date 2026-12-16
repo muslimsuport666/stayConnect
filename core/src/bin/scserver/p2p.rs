@@ -42,6 +42,7 @@ struct NodeRecord {
 #[derive(Clone)]
 struct ObjectMeta {
     reference: ObjectRef,
+    owner: [u8; 32],
 }
 
 pub struct P2pDb {
@@ -146,6 +147,13 @@ impl P2pDb {
         if peer.sign == self.sign_pub {
             return Ok(());
         }
+        if self
+            .peers
+            .values()
+            .any(|old| old.ygg == peer.ygg && old.sign != peer.sign)
+        {
+            return Err("Yggdrasil address is already pinned to another node key".into());
+        }
         if let Some(old) = self.peers.get(&peer.sign) {
             if old.ts >= peer.ts {
                 return Ok(());
@@ -163,7 +171,6 @@ impl P2pDb {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub fn store_discovered_peer(
         &mut self,
         raw: &[u8],
@@ -178,6 +185,18 @@ impl P2pDb {
         self.store_peer(raw)
     }
 
+    pub fn store_announced_peer(
+        &mut self,
+        raw: &[u8],
+        source_ygg: &[u8; 16],
+    ) -> Result<(), String> {
+        let peer = parse_node(raw, now_ms())?;
+        if &peer.ygg != source_ygg {
+            return Err("announced Yggdrasil address does not match connection source".into());
+        }
+        self.store_discovered_peer(raw, &peer.sign, source_ygg, peer.port)
+    }
+
     pub fn has_version(&self, id: &[u8; 16], version: u64) -> bool {
         self.objects
             .get(id)
@@ -188,12 +207,16 @@ impl P2pDb {
         if raw.len() > MAX_BLOCK {
             return Err("block too large".into());
         }
-        let (id, version, cid) = parse_block(raw)?;
-        let old = self.objects.get(&id).map(|o| o.reference.clone());
-        if old.as_ref().is_some_and(|o| o.version >= version) {
+        let (id, version, cid, owner) = parse_block(raw)?;
+        let old = self.objects.get(&id).cloned();
+        if old.as_ref().is_some_and(|o| o.owner != owner) {
+            return Err("owner mismatch".into());
+        }
+        let old_reference = old.as_ref().map(|o| o.reference.clone());
+        if old_reference.as_ref().is_some_and(|o| o.version >= version) {
             return Ok(false);
         }
-        if old.is_none() && self.objects.len() >= self.max_blocks {
+        if old_reference.is_none() && self.objects.len() >= self.max_blocks {
             return Err("block capacity reached".into());
         }
         let block_path = self.blocks_dir.join(format!("{}.block", to_hex(&cid)));
@@ -208,9 +231,10 @@ impl P2pDb {
                     version,
                     stored_at,
                 },
+                owner,
             },
         );
-        if let Some(old) = old {
+        if let Some(old) = old_reference {
             if old.cid != cid {
                 let old_still_used = self.objects.values().any(|o| o.reference.cid == old.cid);
                 if !old_still_used {
@@ -299,7 +323,7 @@ impl P2pDb {
                 continue;
             }
             let raw = fs::read(item.path())?;
-            let Ok((id, version, cid)) = parse_block(&raw) else {
+            let Ok((id, version, cid, owner)) = parse_block(&raw) else {
                 continue;
             };
             if item.file_name().to_string_lossy() != format!("{}.block", to_hex(&cid)) {
@@ -326,6 +350,7 @@ impl P2pDb {
                     id,
                     ObjectMeta {
                         reference: candidate,
+                        owner,
                     },
                 );
             }
@@ -343,6 +368,13 @@ impl P2pDb {
             let raw = fs::read(item.path())?;
             if let Ok(peer) = parse_node(&raw, now_ms()) {
                 if peer.sign != self.sign_pub {
+                    if self
+                        .peers
+                        .values()
+                        .any(|old| old.ygg == peer.ygg && old.sign != peer.sign)
+                    {
+                        continue;
+                    }
                     let replace = self
                         .peers
                         .get(&peer.sign)
@@ -608,7 +640,7 @@ fn parse_node(raw: &[u8], now: u64) -> Result<NodeRecord, String> {
     })
 }
 
-fn parse_block(raw: &[u8]) -> Result<([u8; 16], u64, [u8; 32]), String> {
+fn parse_block(raw: &[u8]) -> Result<([u8; 16], u64, [u8; 32], [u8; 32]), String> {
     if raw.len() > MAX_BLOCK || raw.len() < 4 + 16 + 32 + 8 + 64 {
         return Err("invalid block length".into());
     }
@@ -660,7 +692,7 @@ fn parse_block(raw: &[u8]) -> Result<([u8; 16], u64, [u8; 32]), String> {
         if !ed_verify(&owner, &raw[..signed], &sig) {
             return Err("bad record signature".into());
         }
-        return Ok((id, version, sha256(raw)));
+        return Ok((id, version, sha256(raw), owner));
     }
 
     let magic_str = std::str::from_utf8(magic).map_err(|_| "bad object magic")?;
@@ -685,10 +717,10 @@ fn parse_block(raw: &[u8]) -> Result<([u8; 16], u64, [u8; 32]), String> {
     if !ed_verify(&signer, &raw[..signed], &sig) {
         return Err("bad object signature".into());
     }
-    Ok((id, version, sha256(raw)))
+    Ok((id, version, sha256(raw), signer))
 }
 
-fn is_ygg(addr: [u8; 16]) -> bool {
+pub fn is_ygg(addr: [u8; 16]) -> bool {
     addr[0] & 0xfe == 0x02
 }
 
@@ -742,7 +774,7 @@ fn load_or_make_identity(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(raw)
 }
 
-fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
     let temp = path.with_extension(format!("tmp-{}-{id}", std::process::id()));
     let mut file = OpenOptions::new()
@@ -797,6 +829,21 @@ mod tests {
         raw
     }
 
+    fn node_record(seed: &[u8; 32], ygg: [u8; 16], port: u16) -> Vec<u8> {
+        let sign = ed_pub(seed);
+        let mut w = Writer::new();
+        w.fixed(b"SCN1")
+            .fixed(&sign)
+            .fixed(&[1; 32])
+            .fixed(&ygg)
+            .u16(port as u32)
+            .u8(2)
+            .u64(now_ms());
+        let mut raw = w.into_vec();
+        raw.extend_from_slice(&ed_sign(seed, &raw));
+        raw
+    }
+
     #[test]
     fn signed_blocks_persist_and_keep_latest_version() {
         let dir = temp_dir();
@@ -809,15 +856,23 @@ mod tests {
         assert!(db.store_block(&v1).unwrap());
         assert!(!db.store_block(&v1).unwrap());
         assert!(db.store_block(&v2).unwrap());
+        assert_eq!(
+            db.store_block(&record(&[10; 32], id, 3)).unwrap_err(),
+            "owner mismatch"
+        );
 
         let cid = sha256(&v2);
         assert_eq!(db.get_block(&cid).unwrap(), v2);
         drop(db);
 
-        let db = P2pDb::open(&dir, None, 7700, 10).unwrap();
+        let mut db = P2pDb::open(&dir, None, 7700, 10).unwrap();
         assert!(db.has_version(&id, 2));
         assert!(!db.has_version(&id, 3));
         assert_eq!(db.index_page(0, 0, 10).len(), 1);
+        assert_eq!(
+            db.store_block(&record(&[10; 32], id, 3)).unwrap_err(),
+            "owner mismatch"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -840,22 +895,28 @@ mod tests {
         let seed = [6; 32];
         let sign = ed_pub(&seed);
         let ygg = [0x02, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-        let mut w = Writer::new();
-        w.fixed(b"SCN1")
-            .fixed(&sign)
-            .fixed(&[1; 32])
-            .fixed(&ygg)
-            .u16(7700)
-            .u8(2)
-            .u64(now_ms());
-        let mut raw = w.into_vec();
-        raw.extend_from_slice(&ed_sign(&seed, &raw));
+        let raw = node_record(&seed, ygg, 7700);
 
         assert!(db.store_discovered_peer(&raw, &sign, &ygg, 7700).is_ok());
         assert!(db
             .store_discovered_peer(&raw, &[7; 32], &ygg, 7700)
             .is_err());
         assert!(db.store_discovered_peer(&raw, &sign, &ygg, 8090).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn announced_peer_is_bound_to_source_ygg_and_node_key() {
+        let dir = temp_dir();
+        let mut db = P2pDb::open(&dir, None, 7700, 10).unwrap();
+        let ygg = [0x02, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let first = node_record(&[6; 32], ygg, 7700);
+        let second = node_record(&[7; 32], ygg, 7700);
+        let other_ygg = [0x02, 0x22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+
+        assert!(db.store_announced_peer(&first, &ygg).is_ok());
+        assert!(db.store_announced_peer(&first, &other_ygg).is_err());
+        assert!(db.store_announced_peer(&second, &ygg).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

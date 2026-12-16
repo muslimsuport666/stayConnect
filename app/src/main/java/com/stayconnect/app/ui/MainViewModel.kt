@@ -313,25 +313,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "импорт из CSV: в файле " + parsed.networks.size + ", добавлено " + stats.added +
                 ", обновлено " + stats.updated + ", пропущено " + parsed.skipped
         )
-        SyncWorker.request(context)
         var msg = str(R.string.csv_done, stats.added, stats.updated, parsed.skipped)
         if (parsed.problems.isNotEmpty()) msg += " " + str(R.string.csv_problems, parsed.problems.joinToString("; "))
         say(msg)
     }
 
-    /** Читает CSV: UTF-8 (с BOM или без), при нечитаемых байтах — windows-1251 (русский Excel). */
+    /** Читает CSV: UTF-8, UTF-16 или windows-1251; размер ограничен для защиты памяти. */
     private fun readCsv(uri: Uri): String {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return ""
-        val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
-        val body = if (bytes.size >= 3 && bytes[0] == bom[0] && bytes[1] == bom[1] && bytes[2] == bom[2]) {
-            bytes.copyOfRange(3, bytes.size)
-        } else {
-            bytes
-        }
-        val utf8 = String(body, Charsets.UTF_8)
-        if (!utf8.contains('\uFFFD')) return utf8
-        val cp1251 = runCatching { String(body, java.nio.charset.Charset.forName("windows-1251")) }.getOrNull() ?: return utf8
-        return if (cp1251.count { it == '\uFFFD' } < utf8.count { it == '\uFFFD' }) cp1251 else utf8
+        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            val limited = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var remaining = 10 * 1024 * 1024
+            while (remaining > 0) {
+                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                if (read < 0) break
+                if (read == 0) continue
+                limited.write(buffer, 0, read)
+                remaining -= read
+            }
+            limited.toByteArray()
+        } ?: return ""
+        return CsvImport.decodeBytes(bytes)
     }
 
     /** Текст, присланный из другого приложения: Wi-Fi QR-строка или ключ контакта. */
@@ -899,10 +901,4 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun removeServer(url: String) = viewModelScope.launch(Dispatchers.IO) { Graph.servers.remove(url) }
     fun setServerEnabled(url: String, on: Boolean) = viewModelScope.launch(Dispatchers.IO) { Graph.servers.setEnabled(url, on) }
 
-    fun activateNetwork(notaryKey: String) = inBackground("activate", str(R.string.s_f19b33eb)) {
-        Graph.servers.activate(notaryKey)
-        Graph.market.loadLocalLedger()
-        runCatching { Graph.market.refreshLedger() }
-        say(str(R.string.s_4c92f16a, notaryKey.take(4), notaryKey.substring(4, 8)))
-    }
 }

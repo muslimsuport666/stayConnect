@@ -8,7 +8,6 @@ import com.stayconnect.app.crypto.Identity
 import com.stayconnect.app.crypto.IdentityStore
 import com.stayconnect.app.data.AppDatabase
 import com.stayconnect.app.data.Repository
-import com.stayconnect.app.net.Api
 import com.stayconnect.app.p2p.BlockStore
 import com.stayconnect.app.p2p.Crawler
 import com.stayconnect.app.p2p.CrawlWorker
@@ -35,11 +34,10 @@ object Graph {
     val db by lazy { AppDatabase.get(app) }
     val settings by lazy { Settings(app) }
     val identity: Identity get() = IdentityStore.get(app)
-    val api by lazy { Api(settings) { identity } }
     val repo by lazy { Repository(db, settings) { identity } }
     val sync: SyncEngine by lazy { SyncEngine(db, settings, p2pDao, { blocks }, { dist }) { identity } }
     val wigle by lazy { WigleClient(settings) }
-    val analyzer by lazy { PhotoAnalyzer(app, api, settings) }
+    val analyzer by lazy { PhotoAnalyzer(app, settings) }
     val openRouter by lazy { com.stayconnect.app.net.OpenRouterClient(app, settings) }
 
     // Распределённая сеть поверх Yggdrasil

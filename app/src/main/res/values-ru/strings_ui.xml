@@ -125,7 +125,7 @@
     <string name="s_2b9e32fe">ошибка: %1$s</string>
     <string name="s_2bb71fc6">от %1$s</string>
     <string name="s_2be0d174">Имя контакта, начало ключа или ключ</string>
-    <string name="s_2c815832">Сейчас фото распознаёт ваш сервер своим ключом. Укажите свой ключ OpenRouter, чтобы телефон\u0020</string>
+    <string name="s_2c815832">Фото отправляются узлу сети для распознавания, только если включено сетевое OCR. Укажите свой API, чтобы телефон\u0020</string>
     <string name="s_2d3f73a3">Подключение…</string>
     <string name="s_2d9691b9">Узел запускается при обходе сети</string>
     <string name="s_2d97568b">Найдено сетей: %1$s · с наклейкой: %2$s · без данных Wi-Fi: %3$s · ошибок: %4$s</string>
@@ -138,8 +138,8 @@
     <string name="s_2f9498f8">Нет доступных узлов-хранителей: проверьте сервер и обойдите сеть</string>
     <string name="s_3069a702">Дата производства</string>
     <string name="s_314cf09e">Разрешить доступ к фото</string>
-    <string name="s_31842b65">обращался к OpenRouter напрямую — фото тогда не проходят через сервер, а оплата идёт с вашего счёта.</string>
-    <string name="s_31d11b42">Фото отправляются прямо в OpenRouter с вашим ключом (только провайдерам, которые не сохраняют данные).</string>
+    <string name="s_31842b65">обрабатывал фото напрямую, не отправляя их узлу сети.</string>
+    <string name="s_31d11b42">Фото отправляются напрямую в настроенный вами API.</string>
     <string name="s_32151aae">Сфотографировать роутер</string>
     <string name="s_32ae4167">прошивка телефона не прошла проверку Verified Boot</string>
     <string name="s_330496c7">Использовать</string>
@@ -213,7 +213,7 @@
     <string name="s_503e6b2a">Пароль:\u0020</string>
     <string name="s_506b2e26">Новый пароль тоже не подошёл — ничего не публикую</string>
     <string name="s_51483249">Без разрешения список сетей рядом недоступен</string>
-    <string name="s_51d95ade">Для распознавания текста нужен свой ключ OpenRouter (Профиль) или узел сети с ключом. Без них найдутся только Wi-Fi QR-коды на фото.</string>
+    <string name="s_51d95ade">Для распознавания текста нужен свой API или отдельно разрешённое сетевое OCR. Без этого найдутся только Wi-Fi QR-коды на фото.</string>
     <string name="s_51f01450">Это не QR-код Wi-Fi и не ключ stayConnect</string>
     <string name="s_52890ed9">Выбрана</string>
     <string name="s_52d12024">Наведите камеру на QR-код ключа контакта</string>
@@ -703,6 +703,9 @@
     <string name="field_wifi_password">Пароль Wi-Fi</string>
     <string name="ocr_local_title">Локальная модель (свой API)</string>
     <string name="ocr_local_help">Укажите адрес OpenAI-совместимого сервера (Ollama, LM Studio, llama.cpp, vLLM). Телефон отправляет фото прямо туда, минуя OpenRouter и сеть. Модель должна читать изображения. Ключ необязателен.</string>
+    <string name="ocr_network_title">Разрешить сетевое OCR</string>
+    <string name="ocr_network_desc">Если включить, фото роутеров будут отправляться доступному P2P-узлу для распознавания. Узел может использовать облачную модель.</string>
+    <string name="ocr_network_disabled">Сетевое OCR выключено. Настройте свой API или разрешите сетевое распознавание фото.</string>
     <string name="ocr_local_url">Адрес API (…/v1)</string>
     <string name="ocr_model_name">Имя модели</string>
     <string name="ocr_structured">Строгий JSON (response_format)</string>

@@ -10,6 +10,7 @@ import com.stayconnect.app.crypto.Envelope
 import com.stayconnect.app.crypto.Identity
 import com.stayconnect.app.photo.AnalyzedNetwork
 import com.stayconnect.app.photo.PhotoMeta
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 
 class Repository(
@@ -63,10 +64,10 @@ class Repository(
         return if (network.id == 0L) rowId else network.id
     }
 
-    /** Детерминированный id записи из MAC и имени — обеспечивает уникальность сети по BSSID+SSID. */
+    /** Детерминированный id записи привязан к владельцу, MAC и имени. */
     private fun netUuid(bssid: String, ssid: String): String =
         com.stayconnect.app.p2p.uuidFromBytes(
-            com.stayconnect.app.crypto.sha256(("SCNET1|${bssid.uppercase()}|$ssid").toByteArray()).copyOf(16))
+            com.stayconnect.app.crypto.sha256(("SCNET2|$me|${bssid.uppercase()}|$ssid").toByteArray()).copyOf(16))
 
     suspend fun delete(network: WifiNetwork) {
         if (network.owner != me) return
@@ -111,38 +112,53 @@ class Repository(
         return ids
     }
 
-    /**
-     * Импорт списка сетей (из CSV: MAC, название, пароль) в свои сети.
-     * Новая сеть — добавление, уже известная (та же MAC+имя или тот же пароль) — обновление пароля.
-     */
+    /** Импорт CSV как локальных записей; публикация остаётся отдельным подтверждаемым шагом. */
     suspend fun importNetworks(rows: List<CsvNetwork>): CsvImportStats {
         var added = 0
         var updated = 0
-        for (row in rows) {
-            val existing = if (row.bssid.isNotBlank()) {
-                dao.getByUuid(netUuid(row.bssid, row.ssid)) ?: dao.findByBssidSsid(me, row.bssid, row.ssid)
-            } else {
-                dao.findSame(me, row.ssid, row.password)
-            }
-            val security = if (row.password.isBlank()) WifiSecurity.OPEN else WifiSecurity.WPA
-            if (existing != null) {
-                saveOwned(existing.copy(password = row.password, security = security, dirty = true))
-                updated++
-            } else {
-                saveOwned(
-                    WifiNetwork(
-                        ssid = row.ssid,
-                        password = row.password,
-                        security = security,
-                        bssid = row.bssid,
-                        source = RecordSource.CSV,
-                    )
-                )
-                added++
+        var unchanged = 0
+        db.withTransaction {
+            for (batch in rows.chunked(500)) {
+                for (row in batch) {
+                    val uuid = if (row.bssid.isNotBlank()) netUuid(row.bssid, row.ssid) else null
+                    val existing = if (uuid != null) {
+                        dao.getByUuid(uuid)?.takeIf { it.owner == me } ?: dao.findByBssidSsid(me, row.bssid, row.ssid)
+                    } else {
+                        dao.findSame(me, row.ssid, row.password)
+                    }
+                    val security = if (row.password.isBlank()) WifiSecurity.OPEN else WifiSecurity.WPA
+                    if (existing != null) {
+                        if (existing.password == row.password && existing.security == security) {
+                            unchanged++
+                        } else {
+                            dao.upsert(existing.copy(
+                                password = row.password,
+                                security = security,
+                                updatedAt = System.currentTimeMillis(),
+                                dirty = false,
+                            ))
+                            updated++
+                        }
+                    } else {
+                        dao.upsert(WifiNetwork(
+                            uuid = uuid ?: "",
+                            ssid = row.ssid,
+                            password = row.password,
+                            security = security,
+                            bssid = row.bssid,
+                            source = RecordSource.CSV,
+                            owner = me,
+                            dataKey = B64.enc(Envelope.newDataKey()),
+                            updatedAt = System.currentTimeMillis(),
+                            dirty = false,
+                        ))
+                        added++
+                    }
+                }
             }
         }
-        AppLog.i("db", "импорт CSV: добавлено " + added + ", обновлено " + updated)
-        return CsvImportStats(added = added, updated = updated)
+        AppLog.i("db", "импорт CSV: добавлено $added, обновлено $updated, без изменений $unchanged")
+        return CsvImportStats(added = added, updated = updated, unchanged = unchanged)
     }
 
     suspend fun setLocation(network: WifiNetwork, lat: Double, lon: Double, source: LocationSource) {

@@ -57,8 +57,7 @@ private fun statusLabel(s: ServerEntity) = when {
 fun ServersSection(vm: MainViewModel) {
     val servers by vm.serverList.collectAsStateWithLifecycle()
     var newUrl by rememberSaveable { mutableStateOf("") }
-    val active = vm.activeNotary
-    val groups = servers.groupBy { it.notaryKey }
+    val unifiedServers = servers.filter { it.enabled || it.online }
 
     SectionTitle(str(R.string.s_d1255eb4))
     Text(
@@ -72,26 +71,15 @@ fun ServersSection(vm: MainViewModel) {
         Text(str(R.string.s_ad79ffcd))
     }
 
-    val ordered = groups.entries.sortedWith(compareByDescending<Map.Entry<String?, List<ServerEntity>>> { it.key == active }.thenBy { it.key == null })
-    for ((key, list) in ordered) {
-        OutlinedCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            when {
-                                key == null -> str(R.string.s_1145229c)
-                                key == active -> str(R.string.s_dca1bcc2, netName(key))
-                                else -> str(R.string.s_d2af92fe, netName(key))
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = if (key == active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(str(R.string.s_5edbc8e4, list.count { it.enabled && it.online }, list.size), style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (key != null && key != active) TextButton(onClick = { vm.activateNetwork(key) }) { Text(str(R.string.s_330496c7)) }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(str(R.string.s_dca1bcc2, str(R.string.app_name)), style = MaterialTheme.typography.titleSmall)
+                    Text(str(R.string.s_5edbc8e4, unifiedServers.count { it.enabled && it.online }, unifiedServers.size), style = MaterialTheme.typography.bodySmall)
                 }
-                list.sortedByDescending { it.online }.forEach { s ->
+            }
+            unifiedServers.sortedByDescending { it.online }.forEach { s ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(s.url.removePrefix("http://"), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -101,7 +89,6 @@ fun ServersSection(vm: MainViewModel) {
                         Switch(checked = s.enabled, onCheckedChange = { vm.setServerEnabled(s.url, it) })
                         IconButton(onClick = { vm.removeServer(s.url) }) { Icon(Icons.Default.Delete, str(R.string.s_b2a13efd)) }
                     }
-                }
             }
         }
     }

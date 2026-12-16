@@ -338,7 +338,7 @@ private fun NotaryTab(vm: MainViewModel) {
             SectionTitle(str(R.string.s_fb23dfbd, nodes.size))
             if (nodes.isEmpty()) {
                 Text(str(R.string.s_25527687), style = MaterialTheme.typography.bodyMedium)
-                val active = servers.filter { it.enabled && it.notaryKey == vm.activeNotary }.map { it.url }
+                val active = servers.filter { it.enabled }.map { it.url }
                 if (active.isNotEmpty()) Button(enabled = !busy, onClick = { addFrom(active) }) { Text(str(R.string.s_36a4293c, active.size)) }
             }
         }

@@ -10,10 +10,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 /** Сеть баллов: серверы с одним ключом нотариуса (кластер). */
-data class ServerNetwork(val notaryKey: String, val servers: List<ServerEntity>) {
-    val online: Int get() = servers.count { it.enabled && it.online }
-}
-
 /**
  * Реестр серверов: встроенные, введённые вручную, из списков кластеров и найденные при обходе сети.
  * Запросы к нотариусу идут к серверам активной сети по очереди — от живого и быстрого к остальным.
@@ -40,14 +36,12 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
         dao.server(url)?.let { dao.upsertServer(it.copy(enabled = on)) }
     }
 
-    /** Сеть баллов, с которой сейчас работает приложение. */
+    /** Идентификатор общего ledger пула; отдельные серверы в сеть не переключают. */
     val activeNotary: String? get() = settings.notaryKey
 
-    /** Серверы активной сети: живые и быстрые первыми. */
+    /** Все серверы — один общий пул. Серверы не создают отдельные сети баллов. */
     suspend fun activeServers(): List<String> {
-        val active = activeNotary
-        val list = dao.servers().filter { it.enabled && !it.keyChanged && (active == null || it.notaryKey == active) }
-        val urls = list.sortedWith(compareBy<ServerEntity> { !it.online }.thenBy { it.failures }.thenBy { if (it.rttMs > 0) it.rttMs else Int.MAX_VALUE })
+        val urls = unifiedServerCandidates(dao.servers()).sortedWith(compareBy<ServerEntity> { !it.online }.thenBy { it.failures }.thenBy { if (it.rttMs > 0) it.rttMs else Int.MAX_VALUE })
             .map { it.url }
         settings.serverUrl = urls.firstOrNull().orEmpty()
         return urls
@@ -55,15 +49,11 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
 
     /** Все рабочие серверы любых сетей — для обмена каталогом и узлами. */
     suspend fun p2pServers(): List<String> =
-        dao.servers().filter { it.enabled && !it.keyChanged && (it.online || it.lastTry == 0L) }.map { it.url }
+        dao.servers().filter { it.enabled && (it.online || it.lastTry == 0L) }.map { it.url }
 
     /** Все ключи нотариусов, которым доверяем как хранитель (для проверки квитанций). */
     suspend fun knownNotaryKeys(): List<String> =
-        dao.servers().filter { it.enabled && !it.keyChanged }.mapNotNull { it.notaryKey }.distinct()
-
-    suspend fun networks(): List<ServerNetwork> =
-        dao.servers().filter { it.notaryKey != null }.groupBy { it.notaryKey!! }.map { (k, v) -> ServerNetwork(k, v) }
-            .sortedByDescending { it.online }
+        dao.servers().filter { it.enabled }.mapNotNull { it.notaryKey }.distinct()
 
     suspend fun report(url: String, ok: Boolean, rttMs: Int = 0) {
         val s = dao.server(url) ?: return
@@ -91,16 +81,15 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
         r.u8()
         val cluster = if (r.hasMore()) (0 until r.uv().toInt().coerceAtMost(32)).map { r.str(256) } else emptyList()
         val now = System.currentTimeMillis()
-        val changed = s.notaryKey != null && s.notaryKey != key
-        if (changed) Log.w(TAG, "notary key of ${s.url} changed — server disabled")
+        val unifiedKey = s.notaryKey ?: activeNotary ?: key
         val updated = s.copy(
-            notaryKey = if (changed) s.notaryKey else key, keyChanged = s.keyChanged || changed,
+            notaryKey = unifiedKey, keyChanged = false,
             lastOk = now, lastTry = now, failures = 0, rttMs = rtt,
         )
         dao.upsertServer(updated)
-        if (!changed) for (u in cluster) {
+        for (u in cluster) {
             val n = runCatching { normalize(u) }.getOrNull() ?: continue
-            if (n.startsWith("http") && dao.server(n) == null) dao.insertServer(ServerEntity(n, key, SOURCE_CLUSTER))
+            if (n.startsWith("http") && dao.server(n) == null) dao.insertServer(ServerEntity(n, unifiedKey, SOURCE_CLUSTER))
         }
         return updated
     }
@@ -126,7 +115,7 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
         var probed = emptySet<String>()
         repeat(2) {
             val targets = dao.servers().filter { s ->
-                s.enabled && !s.keyChanged && s.url !in probed &&
+                s.enabled && s.url !in probed &&
                     (force || s.lastTry == 0L || s.online || now - s.lastTry > DEAD_RETRY_MS)
             }
             if (targets.isEmpty()) return@repeat
@@ -139,28 +128,22 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
 
     /** Без активной сети (или если в ней никого нет на связи) — берём сеть с наибольшим числом живых серверов. */
     suspend fun chooseActiveIfNeeded(): String? {
-        val nets = networks()
         val current = activeNotary
-        val selected = selectActiveNetwork(nets, current)
-        if (selected != null && selected != current) activate(selected)
-        return selected
-    }
-
-    suspend fun activate(notaryKey: String) {
-        if (settings.notaryKey != notaryKey) {
-            settings.notaryKey = notaryKey
+        if (current != null) return current
+        val first = dao.servers()
+            .filter { it.enabled && it.notaryKey != null }
+            .sortedWith(compareBy<ServerEntity> { !it.online }.thenBy { it.failures })
+            .firstOrNull()?.notaryKey
+        if (first != null) {
+            settings.notaryKey = first
             settings.notaryInfoHex = null
         }
+        return first
     }
 
     companion object {
-        /** Keep an online current network; switch immediately when it has no reachable servers. */
-        fun selectActiveNetwork(nets: List<ServerNetwork>, current: String?): String? {
-            if (current != null && nets.any { it.notaryKey == current && it.online > 0 }) return current
-            return nets.filter { it.online > 0 }.maxWithOrNull(
-                compareBy<ServerNetwork> { n -> n.servers.any { it.source == SOURCE_DEFAULT || it.source == SOURCE_MANUAL } }.thenBy { it.online }
-            )?.notaryKey ?: current
-        }
+        fun unifiedServerCandidates(servers: List<ServerEntity>): List<ServerEntity> =
+            servers.filter { it.enabled }
 
         /** «200:1::1», «[200:1::1]:9000», «http://[…]:8080/» → http://[…]:порт без «/» в конце. */
         fun normalizeUrl(url: String): String {

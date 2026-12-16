@@ -2,7 +2,11 @@
 # Собирает Rust-ядро sccore под Android и кладёт в app/src/main/jniLibs/<abi>/libsccore.so.
 # Аналог scripts/build-ygg.sh.
 set -euo pipefail
-NDK=${NDK:-$(ls -d "$HOME"/android/sdk/ndk/* | sort -V | tail -1)}
+SDK_ROOT=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-"$HOME/Android/Sdk"}}
+if [[ -z "${NDK:-}" ]]; then
+  NDK=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | sort -V | tail -1)
+fi
+[[ -d "$NDK" ]] || { echo "Android NDK not found; set NDK or install one under $SDK_ROOT/ndk" >&2; exit 1; }
 BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CORE=$ROOT/core

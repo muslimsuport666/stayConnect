@@ -312,6 +312,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let seed = load_or_make_key(&key_path)?;
+    let node_seed = load_or_make_key(&dir.join("scserver-node.key"))?;
+    let trusted_node_keys =
+        raft::parse_trusted_node_keys(&std::env::var("SC_RAFT_TRUSTED_KEYS").unwrap_or_default())?;
+    let has_trusted_node_keys = !trusted_node_keys.is_empty();
+    let migration_marker = dir.join("scserver-raft-migration-v1");
+    let migration_pending = !migration_marker.exists();
+    let legacy_rows = if migration_pending {
+        match raft::read_legacy_committed_rows(&dir)?.filter(|rows| !rows.is_empty()) {
+            Some(rows) => rows,
+            None => read_ledger(&dir.join("scserver-ledger.bin")).map_err(std::io::Error::other)?,
+        }
+    } else {
+        Vec::new()
+    };
     let notary_pub = sccore::crypto::ed_pub(&seed);
     let admin_hex = match std::env::var("SC_ADMIN") {
         Ok(value) if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
@@ -339,14 +353,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         node_id,
         node_address.clone(),
         socks,
-        seed,
+        node_seed,
+        trusted_node_keys,
         bootstrap,
     )?);
+    if !bootstrap && raft.members().is_empty() && !has_trusted_node_keys {
+        return Err(
+            "joining node requires SC_RAFT_TRUSTED_KEYS for at least one current cluster member"
+                .into(),
+        );
+    }
     let ledger_path = dir.join("scserver-ledger.bin");
     let mut rows = raft.committed_rows()?;
-    if rows.is_empty() {
-        let legacy_rows = read_ledger(&ledger_path).map_err(std::io::Error::other)?;
-        if bootstrap && !legacy_rows.is_empty() {
+    if migration_pending {
+        let common_rows = rows.len().min(legacy_rows.len());
+        if rows[..common_rows] != legacy_rows[..common_rows] {
+            return Err("committed Raft ledger conflicts with the preserved legacy ledger".into());
+        }
+        if rows.len() < legacy_rows.len() {
+            if !bootstrap {
+                return Err(
+                    "legacy ledger data is not part of this quorum; preserve it and use an empty data directory for a joining node"
+                        .into(),
+                );
+            }
             let mut validator = Engine::new(seed, admin_hex.clone());
             for raw in &legacy_rows {
                 validator
@@ -360,19 +390,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            for raw in &legacy_rows {
+            for raw in &legacy_rows[rows.len()..] {
                 raft.commit_row(seq_of(raw), raw)
                     .map_err(|error| format!("failed to import legacy ledger: {error}"))?;
                 rows.push(raw.clone());
             }
-        } else if !bootstrap && !legacy_rows.is_empty() {
-            return Err(
-                "legacy ledger data is not part of this quorum; preserve it and use an empty data directory for a joining node"
-                    .into(),
-            );
         }
     }
     rewrite_ledger(&ledger_path, &rows)?;
+    if migration_pending {
+        p2p::atomic_write(&migration_marker, b"done")?;
+    }
     let mut eng = Engine::new(seed, admin_hex.clone());
     eng.load(&rows);
     cluster_urls.push(format!("http://{node_address}"));
@@ -385,6 +413,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "10000".into())
         .parse()?;
     let p2p = P2pDb::open(&dir, ygg, public_port, max_blocks)?;
+    let node_rpc_key = raft.node_public_key_hex();
 
     let store = Mutex::new(Store {
         eng,
@@ -400,12 +429,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store: &'static Mutex<Store> = Box::leak(Box::new(store));
 
     log_line(format!(
-        "scserver: quorum node {}  notary {}  admin {}  seq {}  on {}:{}  ygg {:?}:{}",
-        node_id, notary_hex, admin_hex, last, host, port, ygg_addr, public_port
+        "scserver: quorum node {}  RPC key {}  notary {}  admin {}  seq {}  on {}:{}  ygg {:?}:{}",
+        node_id, node_rpc_key, notary_hex, admin_hex, last, host, port, ygg_addr, public_port
     ));
 
     let listener = TcpListener::bind((host.as_str(), port))?;
     listener.set_nonblocking(true)?;
+    let active_http_connections = Arc::new(AtomicUsize::new(0));
     start_crawler(
         store,
         socks,
@@ -434,11 +464,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         match listener.accept() {
             Ok((stream, _)) => {
-                std::thread::spawn(move || {
-                    if let Err(error) = serve(stream, store) {
-                        log_line(format!("HTTP connection error: {error}"));
+                if active_http_connections
+                    .try_update(Ordering::AcqRel, Ordering::Relaxed, |active| {
+                        (active < MAX_HTTP_CONNECTIONS).then_some(active + 1)
+                    })
+                    .is_ok()
+                {
+                    let active = Arc::clone(&active_http_connections);
+                    std::thread::spawn(move || {
+                        let _permit = ConnectionPermit(active);
+                        if let Err(error) = serve(stream, store) {
+                            log_line(format!("HTTP connection error: {error}"));
+                        }
+                    });
+                } else {
+                    let mut stream = stream;
+                    stream.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
+                    if let Err(error) =
+                        write_response(&mut stream, resp(503, b"server busy".to_vec()))
+                    {
+                        log_line(format!("HTTP overload response failed: {error}"));
                     }
-                });
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -502,67 +549,174 @@ fn append_ledger(path: &Path, raw: &[u8]) -> std::io::Result<()> {
 }
 
 fn rewrite_ledger(path: &Path, rows: &[Vec<u8>]) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(path)?;
     let mut writer = Writer::new();
     for row in rows {
         writer.bytes(row);
     }
-    file.write_all(&writer.into_vec())?;
-    file.sync_data()
+    p2p::atomic_write(path, &writer.into_vec())
 }
 
 struct Resp {
     code: u16,
     body: Vec<u8>,
 }
+
+const MAX_HTTP_CONNECTIONS: usize = 64;
+const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
+const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+struct ConnectionPermit(Arc<AtomicUsize>);
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn resp(code: u16, body: Vec<u8>) -> Resp {
     Resp { code, body }
 }
 
+fn write_response(stream: &mut TcpStream, response: Resp) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {} X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        response.code,
+        response.body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&response.body)?;
+    stream.flush()
+}
+
+fn read_http_line(reader: &mut impl BufRead, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return if line.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(line))
+            };
+        }
+        let take = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(available.len(), |index| index + 1);
+        if line.len().saturating_add(take) > limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP line exceeds limit",
+            ));
+        }
+        let ended = available[take - 1] == b'\n';
+        line.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if ended {
+            return Ok(Some(line));
+        }
+    }
+}
+
 fn serve(mut stream: TcpStream, store: &'static Mutex<Store>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(15)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(15)))?;
+    let remote_addr = stream.peer_addr()?;
     let mut reader = BufReader::new(stream.try_clone()?);
 
-    let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
-        return Ok(());
-    }
-    let mut parts = line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let target = parts.next().unwrap_or("").to_string();
-
-    let mut length = 0usize;
-    loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h)? == 0 {
-            break;
+    let line = match read_http_line(&mut reader, MAX_HTTP_LINE_BYTES) {
+        Ok(Some(line)) => line,
+        Ok(None) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            return write_response(&mut stream, resp(431, b"request line too large".to_vec()))
         }
-        let t = h.trim_end();
+        Err(error) => return Err(error),
+    };
+    let request = match std::str::from_utf8(&line) {
+        Ok(line) => line,
+        Err(_) => return write_response(&mut stream, resp(400, b"invalid request line".to_vec())),
+    };
+    let mut parts = request.split_whitespace();
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return write_response(&mut stream, resp(400, b"invalid request line".to_vec()));
+    };
+    if parts.next().is_some() || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+        return write_response(&mut stream, resp(400, b"invalid request line".to_vec()));
+    }
+
+    let mut content_length = None;
+    let mut header_bytes = 0usize;
+    loop {
+        let header = match read_http_line(&mut reader, MAX_HTTP_HEADER_BYTES - header_bytes) {
+            Ok(Some(header)) => header,
+            Ok(None) => {
+                return write_response(&mut stream, resp(400, b"incomplete headers".to_vec()))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return write_response(&mut stream, resp(431, b"headers too large".to_vec()))
+            }
+            Err(error) => return Err(error),
+        };
+        header_bytes += header.len();
+        let header = match std::str::from_utf8(&header) {
+            Ok(header) => header,
+            Err(_) => return write_response(&mut stream, resp(400, b"invalid header".to_vec())),
+        };
+        let t = header.trim_end();
         if t.is_empty() {
             break;
         }
-        if let Some(v) = t.to_ascii_lowercase().strip_prefix("content-length:") {
-            length = v.trim().parse().unwrap_or(0);
+        let Some((name, value)) = t.split_once(':') else {
+            return write_response(&mut stream, resp(400, b"invalid header".to_vec()));
+        };
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return write_response(
+                &mut stream,
+                resp(400, b"transfer encoding unsupported".to_vec()),
+            );
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            let parsed = match value.trim().parse::<usize>() {
+                Ok(length) => length,
+                Err(_) => {
+                    return write_response(
+                        &mut stream,
+                        resp(400, b"invalid content length".to_vec()),
+                    )
+                }
+            };
+            if content_length.is_some_and(|length| length != parsed) {
+                return write_response(
+                    &mut stream,
+                    resp(400, b"conflicting content lengths".to_vec()),
+                );
+            }
+            content_length = Some(parsed);
         }
     }
-    let mut body = vec![0u8; length.min(4 * 1024 * 1024)];
+    let length = content_length.unwrap_or(0);
+    if length > MAX_HTTP_BODY_BYTES {
+        return write_response(&mut stream, resp(413, b"request body too large".to_vec()));
+    }
+    let mut body = vec![0u8; length];
     reader.read_exact(&mut body)?;
 
     let path = target.split('?').next().unwrap_or("");
     let query = target.split('?').nth(1).unwrap_or("");
-    let r = route(&method, path, query, &body, store);
-
-    let head = format!(
-        "HTTP/1.1 {} X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        r.code,
-        r.body.len()
-    );
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(&r.body)?;
-    stream.flush()
+    let r = route(method, path, query, &body, remote_addr, store);
+    write_response(&mut stream, r)
 }
 
-fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store>) -> Resp {
+fn route(
+    method: &str,
+    path: &str,
+    query: &str,
+    body: &[u8],
+    remote_addr: SocketAddr,
+    store: &Mutex<Store>,
+) -> Resp {
     if method == "POST" && path.starts_with("/raft/v1/") {
         return store
             .lock()
@@ -603,7 +757,13 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store
     }
     match (method, path) {
         ("GET", "/n/v1/info") => resp(200, store.lock().unwrap().eng.info()),
-        ("POST", "/n/v1/challenge") => resp(200, store.lock().unwrap().eng.challenge()),
+        ("POST", "/n/v1/challenge") => match store.lock().unwrap().eng.challenge() {
+            Ok(challenge) => resp(200, challenge),
+            Err(error) => resp(
+                500,
+                format!("secure random generator failed: {error}").into_bytes(),
+            ),
+        },
         ("POST", "/n/v1/tx") => submit_transaction(body, store),
         ("GET", "/n/v1/ledger") => {
             let from = query
@@ -634,10 +794,21 @@ fn route(method: &str, path: &str, query: &str, body: &[u8], store: &Mutex<Store
             .map(|r| resp(200, r))
             .unwrap_or_else(|| resp(503, b"SC_YGG_ADDR or SC_PUBLIC_PORT is invalid".to_vec())),
         ("GET", "/p2p/v1/peers") => resp(200, store.lock().unwrap().p2p.peers_payload()),
-        ("POST", "/p2p/v1/announce") => match store.lock().unwrap().p2p.store_peer(body) {
-            Ok(()) => resp(204, Vec::new()),
-            Err(e) => resp(400, e.into_bytes()),
-        },
+        ("POST", "/p2p/v1/announce") => {
+            let source_ygg = match remote_addr.ip() {
+                std::net::IpAddr::V6(address) if p2p::is_ygg(address.octets()) => address.octets(),
+                _ => return resp(400, b"announce requires a Yggdrasil connection".to_vec()),
+            };
+            match store
+                .lock()
+                .unwrap()
+                .p2p
+                .store_announced_peer(body, &source_ygg)
+            {
+                Ok(()) => resp(204, Vec::new()),
+                Err(e) => resp(400, e.into_bytes()),
+            }
+        }
         ("GET", "/p2p/v1/index") => {
             let since = query_param(query, "since").unwrap_or(0);
             let offset = query_param(query, "offset").unwrap_or(0) as usize;
@@ -651,7 +822,12 @@ fn submit_transaction(body: &[u8], store: &Mutex<Store>) -> Resp {
     let (leader_id, local_id, leader_address, socks) = {
         let s = store.lock().unwrap();
         let leader = s.raft.leader_id();
-        let address = leader.and_then(|id| s.raft.members().get(&id).map(|node| node.addr.clone()));
+        let address = leader.and_then(|id| {
+            s.raft
+                .members()
+                .get(&id)
+                .map(|node| raft::public_address(&node.addr))
+        });
         (leader, s.raft.id, address, s.socks)
     };
     if leader_id != Some(local_id) {
@@ -714,7 +890,7 @@ fn server_urls(store: &Store) -> Vec<String> {
             .raft
             .members()
             .into_values()
-            .map(|node| format!("http://{}", node.addr)),
+            .map(|node| format!("http://{}", raft::public_address(&node.addr))),
     );
     urls.sort();
     urls.dedup();
@@ -727,13 +903,30 @@ fn refresh_raft_state(store: &Mutex<Store>) -> Result<(), String> {
 }
 
 fn refresh_raft_state_locked(store: &mut Store) -> Result<(), String> {
-    let committed = store.raft.committed_rows()?;
-    if committed.len() < store.rows.len() {
+    let local_count = u64::try_from(store.rows.len())
+        .map_err(|error| format!("invalid local ledger length: {error}"))?;
+    let committed_count = store.raft.committed_row_count()?;
+    if committed_count < local_count {
+        let committed = store.raft.committed_rows()?;
         store.rows = committed;
         reset_engine(&mut *store)?;
         rewrite_ledger(&store.ledger_path, &store.rows).map_err(|error| error.to_string())?;
     } else {
-        for raw in committed.iter().skip(store.rows.len()) {
+        let start = local_count
+            .checked_add(1)
+            .ok_or_else(|| "ledger sequence overflow".to_string())?;
+        let committed = store.raft.committed_rows_from(start)?;
+        let appended_count = u64::try_from(committed.len())
+            .map_err(|error| format!("invalid committed ledger length: {error}"))?;
+        let expected_count = local_count
+            .checked_add(appended_count)
+            .ok_or_else(|| "ledger sequence overflow".to_string())?;
+        if committed_count != expected_count {
+            return Err(format!(
+                "Raft ledger row count mismatch: expected {expected_count}, found {committed_count}"
+            ));
+        }
+        for raw in &committed {
             store
                 .eng
                 .append_replica_entry(raw)
@@ -768,6 +961,19 @@ fn raft_address(value: &str) -> Result<String, String> {
     Ok(address.to_string())
 }
 
+fn raft_public_key(value: &str) -> Result<[u8; 32], String> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("public key must be 64 hex characters".into());
+    }
+    let key: [u8; 32] = sccore::binfmt::from_hex(value)
+        .try_into()
+        .map_err(|_| "public key must be 64 hex characters")?;
+    if !sccore::crypto::ed_pub_valid(&key) {
+        return Err("invalid Ed25519 public key".into());
+    }
+    Ok(key)
+}
+
 /// Номер записи журнала из raw (SCL1 или SCL2).
 fn seq_of(raw: &[u8]) -> u64 {
     sccore::wire::parse_entry(raw).map(|e| e.seq).unwrap_or(0)
@@ -787,7 +993,7 @@ fn start_console(
             match parts.next().unwrap_or("").to_ascii_lowercase().as_str() {
                 "" => {}
                 "help" => println!(
-                    "commands: help, status, peers, logs [1..500], raft-add <http://[ygg-ip]:port>, raft-promote <node-id...>, quit"
+                    "commands: help, status, peers, logs [1..500], raft-add <http://[ygg-ip]:port> <rpc-public-key-hex>, raft-promote <node-id...>, quit"
                 ),
                 "status" => {
                     let state = store.lock().unwrap();
@@ -814,19 +1020,32 @@ fn start_console(
                 }
                 "raft-add" => {
                     let Some(url) = parts.next() else {
-                        println!("usage: raft-add <http://[ygg-ip]:port>");
+                        println!("usage: raft-add <http://[ygg-ip]:port> <rpc-public-key-hex>");
                         continue;
                     };
-                    match raft_address(url) {
-                        Ok(address) => {
+                    let Some(key_hex) = parts.next() else {
+                        println!("usage: raft-add <http://[ygg-ip]:port> <rpc-public-key-hex>");
+                        continue;
+                    };
+                    if parts.next().is_some() {
+                        println!("usage: raft-add <http://[ygg-ip]:port> <rpc-public-key-hex>");
+                        continue;
+                    }
+                    match (raft_address(url), raft_public_key(key_hex)) {
+                        (Ok(address), Ok(public_key)) => {
                             let id = raft::node_id(&address);
-                            let result = store.lock().unwrap().raft.add_learner(id, address);
+                            let result = store
+                                .lock()
+                                .unwrap()
+                                .raft
+                                .add_learner(id, address, public_key);
                             match result {
                                 Ok(()) => println!("learner {id} added; promote only after it catches up"),
                                 Err(error) => println!("unable to add learner: {error}"),
                             }
                         }
-                        Err(error) => println!("invalid learner address: {error}"),
+                        (Err(error), _) => println!("invalid learner address: {error}"),
+                        (_, Err(error)) => println!("invalid learner public key: {error}"),
                     }
                 }
                 "raft-promote" => {
@@ -1206,7 +1425,17 @@ fn p2p_request(
 
 #[cfg(test)]
 mod tests {
-    use super::sync_concurrency;
+    use super::{now_ms, read_http_line, read_ledger, rewrite_ledger, sync_concurrency};
+    use std::io::{Cursor, ErrorKind};
+    use std::path::PathBuf;
+
+    fn temp_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "stayconnect-scserver-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ))
+    }
 
     #[test]
     fn ygg_health_limits_sync_concurrency() {
@@ -1214,5 +1443,32 @@ mod tests {
         assert_eq!(sync_concurrency(4, Some(300)), 1);
         assert_eq!(sync_concurrency(2, Some(50)), 2);
         assert_eq!(sync_concurrency(4, Some(80)), 4);
+    }
+
+    #[test]
+    fn http_request_lines_are_bounded() {
+        let mut reader = Cursor::new(b"GET / HTTP/1.1\r\n".to_vec());
+        assert_eq!(
+            read_http_line(&mut reader, 32).unwrap().unwrap(),
+            b"GET / HTTP/1.1\r\n"
+        );
+
+        let mut reader = Cursor::new(b"0123456789\n".to_vec());
+        assert_eq!(
+            read_http_line(&mut reader, 8).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn ledger_rewrite_replaces_the_file_contents() {
+        let path = temp_path();
+        std::fs::write(&path, b"old ledger").unwrap();
+        let rows = vec![b"first".to_vec(), b"second".to_vec()];
+
+        rewrite_ledger(&path, &rows).unwrap();
+        assert_eq!(read_ledger(&path).unwrap(), rows);
+
+        std::fs::remove_file(path).unwrap();
     }
 }

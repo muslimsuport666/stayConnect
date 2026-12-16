@@ -3,7 +3,12 @@
 # Исполняемый файл под видом .so: только из nativeLibraryDir Android разрешает запуск бинарников.
 set -euo pipefail
 YGG=${YGG:-$HOME/yggdrasil-lite}
-NDK=${NDK:-$(ls -d "$HOME"/android/sdk/ndk/* | sort -V | tail -1)}
+SDK_ROOT=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-"$HOME/Android/Sdk"}}
+if [[ -z "${NDK:-}" ]]; then
+  NDK=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | sort -V | tail -1)
+fi
+[[ -d "$NDK" ]] || { echo "Android NDK not found; set NDK or install one under $SDK_ROOT/ndk" >&2; exit 1; }
+[[ -f "$YGG/Cargo.toml" ]] || { echo "Yggdrasil source not found; set YGG to a prepared yggdrasil-lite checkout" >&2; exit 1; }
 BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export CARGO_TARGET_DIR=$ROOT/build/ygg

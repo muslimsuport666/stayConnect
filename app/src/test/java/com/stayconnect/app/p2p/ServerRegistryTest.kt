@@ -1,6 +1,7 @@
 package com.stayconnect.app.p2p
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,26 +20,21 @@ class ServerRegistryTest {
     }
 
     @Test
-    fun switchesAwayFromOfflineRegisteredNetwork() {
-        val offline = ServerNetwork("offline", listOf(
-            ServerEntity("http://offline", "offline", ServerRegistry.SOURCE_MANUAL)
-        ))
-        val live = ServerNetwork("live", listOf(
-            ServerEntity("http://live", "live", ServerRegistry.SOURCE_CLUSTER, lastOk = 1, lastTry = 1)
-        ))
-
-        assertEquals("live", ServerRegistry.selectActiveNetwork(listOf(offline, live), "offline"))
+    fun cleartextIsLimitedToYggdrasilAndPrivateAddresses() {
+        assertTrue(P2pClient.allowsCleartextHost("200:1::1"))
+        assertTrue(P2pClient.allowsCleartextHost("192.168.1.20"))
+        assertTrue(P2pClient.allowsCleartextHost("localhost"))
+        assertFalse(P2pClient.allowsCleartextHost("8.8.8.8"))
+        assertFalse(P2pClient.allowsCleartextHost("example.com"))
     }
 
     @Test
-    fun keepsLiveCurrentNetwork() {
-        val current = ServerNetwork("current", listOf(
-            ServerEntity("http://current", "current", ServerRegistry.SOURCE_MANUAL, lastOk = 1, lastTry = 1)
-        ))
-        val live = ServerNetwork("live", listOf(
-            ServerEntity("http://live", "live", ServerRegistry.SOURCE_CLUSTER, lastOk = 1, lastTry = 1)
-        ))
+    fun unifiedServerPoolIncludesDifferentNotaryKeys() {
+        val servers = listOf(
+            ServerEntity("http://server-a", "key-a", ServerRegistry.SOURCE_MANUAL),
+            ServerEntity("http://server-b", "key-b", ServerRegistry.SOURCE_CLUSTER),
+        )
 
-        assertEquals("current", ServerRegistry.selectActiveNetwork(listOf(current, live), "current"))
+        assertEquals(servers, ServerRegistry.unifiedServerCandidates(servers))
     }
 }

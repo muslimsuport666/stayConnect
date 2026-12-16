@@ -1,4 +1,8 @@
+#[path = "raft_store.rs"]
+mod raft_store;
+
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,13 +15,110 @@ use openraft::raft::{
 };
 use openraft::storage::Adaptor;
 use openraft::{BasicNode, Config, Raft};
-use openraft_sledstore::{ExampleRequest, ExampleResponse, SledStore, TypeConfig};
+use raft_store::{ExampleRequest, ExampleResponse, RedbStore, TypeConfig};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 type NodeId = u64;
 type RaftError<E = Infallible> = openraft::error::RaftError<NodeId, E>;
 type RPCError<E = Infallible> = openraft::error::RPCError<NodeId, BasicNode, RaftError<E>>;
+
+fn member_address(address: &str, public_key: &[u8; 32]) -> String {
+    format!("{address}#{}", sccore::binfmt::to_hex(public_key))
+}
+
+fn parse_member_address(value: &str) -> Result<(String, [u8; 32]), String> {
+    let (address, key_hex) = value
+        .rsplit_once('#')
+        .ok_or_else(|| "Raft membership address has no node key".to_string())?;
+    let socket = address
+        .parse::<SocketAddr>()
+        .map_err(|error| format!("invalid Raft member address: {error}"))?;
+    if !socket.is_ipv6() {
+        return Err("Raft peers must use Yggdrasil IPv6 addresses".into());
+    }
+    if key_hex.len() != 64 || !key_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Raft member node key must be 64 hex characters".into());
+    }
+    let key: [u8; 32] = sccore::binfmt::from_hex(key_hex)
+        .try_into()
+        .map_err(|_| "invalid Raft member node key")?;
+    if !sccore::crypto::ed_pub_valid(&key) {
+        return Err("invalid Raft member public key".into());
+    }
+    Ok((socket.to_string(), key))
+}
+
+pub fn public_address(value: &str) -> String {
+    value
+        .rsplit_once('#')
+        .map_or(value, |(address, _)| address)
+        .to_string()
+}
+
+pub fn parse_trusted_node_keys(value: &str) -> Result<BTreeMap<NodeId, [u8; 32]>, String> {
+    let mut keys = BTreeMap::new();
+    for pair in value.split(',').filter(|pair| !pair.trim().is_empty()) {
+        let (id, key_hex) = pair
+            .trim()
+            .split_once('=')
+            .ok_or_else(|| "trusted Raft keys must use node-id=public-key entries".to_string())?;
+        let id = id
+            .parse::<NodeId>()
+            .map_err(|error| format!("invalid trusted Raft node id: {error}"))?;
+        if key_hex.len() != 64 || !key_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!("invalid public key for trusted Raft node {id}"));
+        }
+        let key: [u8; 32] = sccore::binfmt::from_hex(key_hex)
+            .try_into()
+            .map_err(|_| format!("invalid public key for trusted Raft node {id}"))?;
+        if !sccore::crypto::ed_pub_valid(&key) {
+            return Err(format!("invalid public key for trusted Raft node {id}"));
+        }
+        if keys.insert(id, key).is_some() {
+            return Err(format!("duplicate trusted Raft node id {id}"));
+        }
+    }
+    Ok(keys)
+}
+
+pub fn read_legacy_committed_rows(
+    data_dir: &std::path::Path,
+) -> Result<Option<Vec<Vec<u8>>>, Box<dyn Error>> {
+    let legacy_path = data_dir.join("scserver-raft");
+    if !legacy_path.exists() {
+        return Ok(None);
+    }
+
+    let db = Arc::new(sled::open(legacy_path)?);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(1)
+        .build()?;
+    let legacy = runtime.block_on(openraft_sledstore::SledStore::new(db));
+    let values = runtime.block_on(async { legacy.state_machine.read().await.get_all() })?;
+    let mut rows = values
+        .into_iter()
+        .map(|value| {
+            if value.len() % 2 != 0 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(format!("invalid committed legacy ledger value: {value}").into());
+            }
+            Ok(sccore::binfmt::from_hex(&value))
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    rows.sort_by_key(|row| {
+        sccore::wire::parse_entry(row)
+            .map(|entry| entry.seq)
+            .unwrap_or(u64::MAX)
+    });
+    for (index, row) in rows.iter().enumerate() {
+        let entry = sccore::wire::parse_entry(row).map_err(|error| error.0)?;
+        if entry.seq != index as u64 + 1 {
+            return Err(format!("legacy Raft ledger sequence gap at {}", index + 1).into());
+        }
+    }
+    Ok(Some(rows))
+}
 
 pub fn node_id(address: &str) -> NodeId {
     let digest = sccore::crypto::sha256(address.as_bytes());
@@ -27,18 +128,20 @@ pub fn node_id(address: &str) -> NodeId {
 #[derive(Clone)]
 struct YggNetwork {
     socks: Option<SocketAddr>,
-    seed: [u8; 32],
-    notary_public_key: [u8; 32],
+    node_id: NodeId,
+    node_seed: [u8; 32],
 }
 
 struct YggConnection {
     network: YggNetwork,
+    target_id: NodeId,
     target_node: BasicNode,
 }
 
 impl YggNetwork {
     async fn send_rpc<Req, Resp, Err>(
         &self,
+        target_id: NodeId,
         target_node: &BasicNode,
         endpoint: &str,
         request: Req,
@@ -50,9 +153,16 @@ impl YggNetwork {
     {
         let body = serde_json::to_vec(&request)
             .map_err(|error| openraft::error::RPCError::Network(NetworkError::new(&error)))?;
-        let mut signed_body = sccore::crypto::ed_sign(&self.seed, &body).to_vec();
+        let sender_id = self.node_id.to_be_bytes();
+        let mut message = sender_id.to_vec();
+        message.extend_from_slice(&body);
+        let mut signed_body = sender_id.to_vec();
+        signed_body.extend_from_slice(&sccore::crypto::ed_sign(&self.node_seed, &message));
         signed_body.extend_from_slice(&body);
-        let base = format!("http://{}", target_node.addr);
+        let (address, target_key) = parse_member_address(&target_node.addr).map_err(|error| {
+            openraft::error::RPCError::Network(NetworkError::new(&std::io::Error::other(error)))
+        })?;
+        let base = format!("http://{address}");
         let path = format!("/raft/v1/{endpoint}");
         let socks = self.socks;
         let response = tokio::task::spawn_blocking(move || {
@@ -78,13 +188,19 @@ impl YggNetwork {
             )));
         }
 
-        if response.body.len() < 64 {
+        if response.body.len() < 72 {
             return Err(openraft::error::RPCError::Network(NetworkError::new(
                 &std::io::Error::other("unsigned or truncated Raft response"),
             )));
         }
-        let (signature, body) = response.body.split_at(64);
-        if !sccore::crypto::ed_verify(&self.notary_public_key, body, signature) {
+        let response_id =
+            u64::from_be_bytes(response.body[..8].try_into().expect("checked length"));
+        let signature = &response.body[8..72];
+        let body = &response.body[72..];
+        let mut message = response.body[..8].to_vec();
+        message.extend_from_slice(body);
+        if response_id != target_id || !sccore::crypto::ed_verify(&target_key, &message, signature)
+        {
             return Err(openraft::error::RPCError::Network(NetworkError::new(
                 &std::io::Error::other("invalid Raft response signature"),
             )));
@@ -97,9 +213,10 @@ impl YggNetwork {
 impl RaftNetworkFactory<TypeConfig> for YggNetwork {
     type Network = YggConnection;
 
-    async fn new_client(&mut self, _target: NodeId, node: &BasicNode) -> Self::Network {
+    async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
         YggConnection {
             network: self.clone(),
+            target_id: target,
             target_node: node.clone(),
         }
     }
@@ -112,7 +229,7 @@ impl RaftNetwork<TypeConfig> for YggConnection {
         _option: RPCOption,
     ) -> Result<AppendEntriesResponse<NodeId>, RPCError> {
         self.network
-            .send_rpc::<_, _, RaftError>(&self.target_node, "append", request)
+            .send_rpc::<_, _, RaftError>(self.target_id, &self.target_node, "append", request)
             .await
     }
 
@@ -123,6 +240,7 @@ impl RaftNetwork<TypeConfig> for YggConnection {
     ) -> Result<InstallSnapshotResponse<NodeId>, RPCError<InstallSnapshotError>> {
         self.network
             .send_rpc::<_, _, RaftError<InstallSnapshotError>>(
+                self.target_id,
                 &self.target_node,
                 "snapshot",
                 request,
@@ -136,7 +254,7 @@ impl RaftNetwork<TypeConfig> for YggConnection {
         _option: RPCOption,
     ) -> Result<VoteResponse<NodeId>, RPCError> {
         self.network
-            .send_rpc::<_, _, RaftError>(&self.target_node, "vote", request)
+            .send_rpc::<_, _, RaftError>(self.target_id, &self.target_node, "vote", request)
             .await
     }
 }
@@ -145,8 +263,9 @@ pub struct ServerRaft {
     pub id: NodeId,
     pub address: String,
     pub raft: Raft<TypeConfig>,
-    pub storage: Arc<SledStore>,
-    seed: [u8; 32],
+    pub storage: Arc<RedbStore>,
+    node_seed: [u8; 32],
+    trusted_node_keys: BTreeMap<NodeId, [u8; 32]>,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -156,15 +275,15 @@ impl ServerRaft {
         id: NodeId,
         address: String,
         socks: Option<SocketAddr>,
-        seed: [u8; 32],
+        node_seed: [u8; 32],
+        trusted_node_keys: BTreeMap<NodeId, [u8; 32]>,
         bootstrap: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
             .build()?;
-        let db = Arc::new(sled::open(data_dir.join("scserver-raft"))?);
-        let storage = runtime.block_on(SledStore::new(db));
+        let storage = RedbStore::open(&data_dir.join("scserver-raft.redb"))?;
         let config = Config {
             heartbeat_interval: 500,
             election_timeout_min: 1500,
@@ -178,8 +297,8 @@ impl ServerRaft {
             Arc::new(config),
             YggNetwork {
                 socks,
-                seed,
-                notary_public_key: sccore::crypto::ed_pub(&seed),
+                node_id: id,
+                node_seed,
             },
             log_store,
             state_machine,
@@ -190,7 +309,7 @@ impl ServerRaft {
             members.insert(
                 id,
                 BasicNode {
-                    addr: address.clone(),
+                    addr: member_address(&address, &sccore::crypto::ed_pub(&node_seed)),
                 },
             );
             match runtime.block_on(raft.initialize(members)) {
@@ -207,7 +326,8 @@ impl ServerRaft {
             address,
             raft,
             storage,
-            seed,
+            node_seed,
+            trusted_node_keys,
             runtime,
         })
     }
@@ -234,6 +354,35 @@ impl ServerRaft {
         Ok(rows)
     }
 
+    pub fn committed_row_count(&self) -> Result<u64, String> {
+        let state_machine = self.runtime.block_on(self.storage.state_machine.read());
+        state_machine.row_count().map_err(|error| error.to_string())
+    }
+
+    pub fn committed_rows_from(&self, sequence: u64) -> Result<Vec<Vec<u8>>, String> {
+        let state_machine = self.runtime.block_on(self.storage.state_machine.read());
+        let values = state_machine
+            .get_from_sequence(sequence)
+            .map_err(|error| error.to_string())?;
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(offset, value)| {
+                let raw = sccore::binfmt::from_hex(&value);
+                let entry = sccore::wire::parse_entry(&raw).map_err(|error| error.0)?;
+                let offset = u64::try_from(offset)
+                    .map_err(|error| format!("invalid committed ledger offset: {error}"))?;
+                let expected = sequence
+                    .checked_add(offset)
+                    .ok_or_else(|| "ledger sequence overflow".to_string())?;
+                if entry.seq != expected {
+                    return Err(format!("Raft ledger sequence gap at {expected}"));
+                }
+                Ok(raw)
+            })
+            .collect()
+    }
+
     pub fn commit_row(&self, sequence: u64, row: &[u8]) -> Result<(), String> {
         let request = ExampleRequest::Set {
             key: format!("ledger/{sequence:020}"),
@@ -251,16 +400,22 @@ impl ServerRaft {
     }
 
     pub fn rpc(&self, endpoint: &str, signed_body: &[u8]) -> Option<(u16, Vec<u8>)> {
-        if signed_body.len() < 64
-            || !sccore::crypto::ed_verify(
-                &sccore::crypto::ed_pub(&self.seed),
-                &signed_body[64..],
-                &signed_body[..64],
-            )
-        {
+        if signed_body.len() < 72 {
             return Some((401, b"invalid Raft request signature".to_vec()));
         }
-        let body = &signed_body[64..];
+        let sender_id = u64::from_be_bytes(signed_body[..8].try_into().expect("checked length"));
+        let signature = &signed_body[8..72];
+        let body = &signed_body[72..];
+        let member_key = self
+            .members()
+            .get(&sender_id)
+            .and_then(|node| parse_member_address(&node.addr).ok().map(|(_, key)| key))
+            .or_else(|| self.trusted_node_keys.get(&sender_id).copied());
+        let mut message = signed_body[..8].to_vec();
+        message.extend_from_slice(body);
+        if !member_key.is_some_and(|key| sccore::crypto::ed_verify(&key, &message, signature)) {
+            return Some((401, b"untrusted Raft RPC signer".to_vec()));
+        }
         let result: Result<Vec<u8>, String> = match endpoint {
             "vote" => {
                 let request = match serde_json::from_slice::<VoteRequest<NodeId>>(body) {
@@ -298,8 +453,11 @@ impl ServerRaft {
         };
         Some(match result {
             Ok(body) => {
-                let signature = sccore::crypto::ed_sign(&self.seed, &body);
-                let mut signed = signature.to_vec();
+                let sender_id = self.id.to_be_bytes();
+                let mut message = sender_id.to_vec();
+                message.extend_from_slice(&body);
+                let mut signed = sender_id.to_vec();
+                signed.extend_from_slice(&sccore::crypto::ed_sign(&self.node_seed, &message));
                 signed.extend_from_slice(&body);
                 (200, signed)
             }
@@ -332,13 +490,38 @@ impl ServerRaft {
             .collect()
     }
 
-    pub fn add_learner(&self, node_id: NodeId, address: String) -> Result<(), String> {
+    pub fn node_public_key_hex(&self) -> String {
+        sccore::binfmt::to_hex(&sccore::crypto::ed_pub(&self.node_seed))
+    }
+
+    pub fn add_learner(
+        &self,
+        node_id: NodeId,
+        address: String,
+        public_key: [u8; 32],
+    ) -> Result<(), String> {
+        if !sccore::crypto::ed_pub_valid(&public_key) {
+            return Err("invalid learner public key".into());
+        }
+        if self
+            .members()
+            .values()
+            .filter_map(|node| parse_member_address(&node.addr).ok().map(|(_, key)| key))
+            .any(|key| key == public_key)
+        {
+            return Err("learner key is already pinned to another cluster member".into());
+        }
         self.runtime
             .block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(20),
-                    self.raft
-                        .add_learner(node_id, BasicNode { addr: address }, true),
+                    self.raft.add_learner(
+                        node_id,
+                        BasicNode {
+                            addr: member_address(&address, &public_key),
+                        },
+                        true,
+                    ),
                 )
                 .await
             })
@@ -481,6 +664,7 @@ mod tests {
     #[test]
     fn three_nodes_replicate_committed_ledger_and_promote_by_membership_change() {
         let seed = [7; 32];
+        let node_seeds = [[17; 32], [18; 32], [19; 32]];
         let root = temp_dir("cluster");
         let _ = std::fs::create_dir_all(&root);
         let listeners = (0..3)
@@ -504,7 +688,14 @@ mod tests {
                         ids[index],
                         address.clone(),
                         None,
-                        seed,
+                        node_seeds[index],
+                        if index == 0 {
+                            BTreeMap::new()
+                        } else {
+                            [(ids[0], sccore::crypto::ed_pub(&node_seeds[0]))]
+                                .into_iter()
+                                .collect()
+                        },
                         index == 0,
                     )
                     .unwrap(),
@@ -520,9 +711,30 @@ mod tests {
         wait_until(std::time::Duration::from_secs(8), || {
             rafts[0].leader_id() == Some(ids[0])
         });
-        rafts[0].add_learner(ids[1], addresses[1].clone()).unwrap();
-        rafts[0].add_learner(ids[2], addresses[2].clone()).unwrap();
+        rafts[0]
+            .add_learner(
+                ids[1],
+                addresses[1].clone(),
+                sccore::crypto::ed_pub(&node_seeds[1]),
+            )
+            .unwrap();
+        rafts[0]
+            .add_learner(
+                ids[2],
+                addresses[2].clone(),
+                sccore::crypto::ed_pub(&node_seeds[2]),
+            )
+            .unwrap();
         rafts[0].change_membership(ids.clone()).unwrap();
+        let untrusted_id = u64::MAX;
+        let untrusted_seed = [99; 32];
+        let body = b"{}";
+        let mut signed_message = untrusted_id.to_be_bytes().to_vec();
+        signed_message.extend_from_slice(body);
+        let mut forged = untrusted_id.to_be_bytes().to_vec();
+        forged.extend_from_slice(&sccore::crypto::ed_sign(&untrusted_seed, &signed_message));
+        forged.extend_from_slice(body);
+        assert_eq!(rafts[0].rpc("vote", &forged).unwrap().0, 401);
 
         let admin_seed = [9; 32];
         let admin_key_hex = sccore::binfmt::to_hex(&sccore::crypto::ed_pub(&admin_seed));
@@ -556,6 +768,8 @@ mod tests {
                 raft.committed_rows()
                     .is_ok_and(|rows| rows == [row.clone()])
             });
+            assert_eq!(raft.committed_row_count().unwrap(), 1);
+            assert_eq!(raft.committed_rows_from(1).unwrap(), vec![row.clone()]);
         }
 
         for _ in 0..2 {
@@ -577,7 +791,8 @@ mod tests {
             ids[0],
             addresses[0].clone(),
             None,
-            seed,
+            node_seeds[0],
+            BTreeMap::new(),
             false,
         )
         .unwrap();

@@ -59,20 +59,39 @@ fun OcrSection(vm: MainViewModel) {
     var key by rememberSaveable { mutableStateOf(settings.openRouterKey) }
     var model by remember { mutableStateOf(settings.ocrModel) }
     var baseUrl by rememberSaveable { mutableStateOf(settings.ocrBaseUrl) }
+    var networkOcr by remember { mutableStateOf(settings.ocrNetworkEnabled) }
     var structured by remember { mutableStateOf(settings.ocrStructured) }
     var prefilter by remember { mutableStateOf(settings.ocrPrefilter) }
     var picker by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.loadModels() }
     val current = vm.models?.firstOrNull { it.id == model }
+    val hasOwnApi = key.isNotBlank() || baseUrl.isNotBlank()
 
     SectionTitle(str(R.string.s_8c5795ff))
     Text(
-        if (key.isBlank()) str(R.string.s_2c815832) +
+        if (!hasOwnApi) str(R.string.s_2c815832) +
             str(R.string.s_31842b65)
         else str(R.string.s_31d11b42),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(str(R.string.ocr_network_title))
+            Text(
+                str(R.string.ocr_network_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = networkOcr,
+            onCheckedChange = {
+                networkOcr = it
+                settings.ocrNetworkEnabled = it
+            },
+        )
+    }
     OutlinedTextField(
         value = key, onValueChange = { key = it.trim() }, singleLine = true,
         label = { Text(str(R.string.s_6ced8ec9)) },
@@ -101,7 +120,7 @@ fun OcrSection(vm: MainViewModel) {
             Text(str(R.string.s_47e2436e), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
         }
     }
-    if (key.isBlank() && baseUrl.isBlank()) {
+    if (!hasOwnApi) {
         Text(
             str(R.string.s_4d165813),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
