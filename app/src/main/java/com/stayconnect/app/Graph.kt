@@ -90,6 +90,13 @@ object Graph {
         }
         settings.notaryKey = core.notaryHex
         settings.notaryInfoHex = core.info().toHex()
+
+        YggNode.address?.let { address ->
+            val localServer = p2pClient.nodeUrl(address, YggNode.STORE_PORT)
+            runCatching {
+                servers.add(localServer, com.stayconnect.app.p2p.ServerRegistry.SOURCE_FOUND)
+            }.onFailure { AppLog.w("notary", "could not register local server: ${it.message}") }
+        }
     }
 
     /**
