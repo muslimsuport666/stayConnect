@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 /**
- * Раз в час: поднять узел, обойти сеть, обновить журнал, разнести свои записи.
+ * Каждые 15 минут: поднять узел, обойти сеть, обновить журнал, разнести свои записи.
  * Тяжёлая задача: работает в фоне, только при заряженном телефоне и с сетью,
  * в экономном режиме на низком заряде пропускается.
  */
@@ -63,8 +63,8 @@ class CrawlWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
         fun schedule(context: Context) {
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                "crawl-hourly", ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<CrawlWorker>(1, TimeUnit.HOURS)
+                "crawl-hourly", ExistingPeriodicWorkPolicy.UPDATE,
+                PeriodicWorkRequestBuilder<CrawlWorker>(15, TimeUnit.MINUTES)
                     .setConstraints(online)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
                     .build(),

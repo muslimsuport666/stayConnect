@@ -206,6 +206,7 @@ class NetObject(val magic: String, val id: ByteArray, val signer: ByteArray, val
         val MAGICS = setOf("SCK2", "SCV1", "SCG1", "SCM1")
 
         fun parse(raw: ByteArray): NetObject {
+            if (raw.size > MAX_BLOCK) throw BinException("block too big")
             val r = BinReader(raw)
             val magic = String(r.fixed(4))
             if (magic !in MAGICS) throw BinException("unknown object $magic")
@@ -213,7 +214,14 @@ class NetObject(val magic: String, val id: ByteArray, val signer: ByteArray, val
             val signer = r.fixed(32)
             val version = r.u64()
             val libEpoch = if (magic == "SCK2") r.u32().toInt() else 0
-            val sealed = r.bytes(64 * 1024)
+            val sealedLimit = when (magic) {
+                "SCK2" -> 64 * 1024
+                "SCV1" -> 16 * 1024
+                "SCG1" -> 2 * 1024
+                "SCM1" -> 8 * 1024
+                else -> throw BinException("unknown object $magic")
+            }
+            val sealed = r.bytes(sealedLimit)
             val signed = r.pos
             val sig = r.fixed(64)
             r.done()
@@ -252,6 +260,8 @@ class NetObject(val magic: String, val id: ByteArray, val signer: ByteArray, val
             val payload = BinWriter().fixed(recordId).fixed(dataKey).u8(if (active) 1 else 0).toByteArray()
             return build(me, "SCG1", gid, version, Envelope.wrapShare(payload, recipientBox, "SCG1".toByteArray() + gid))
         }
+
+        private const val MAX_BLOCK = 64 * 1024 + 256
     }
 }
 

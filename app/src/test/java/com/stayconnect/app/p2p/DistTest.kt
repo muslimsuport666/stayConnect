@@ -6,7 +6,6 @@ import com.stayconnect.app.crypto.Identity
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -88,7 +87,7 @@ class DistTest {
 
     /** Векторы для межплатформенной проверки распределённого доступа. */
     @Test
-    fun interopWithGo() {
+    fun writesDistInteropVector() {
         val dir = File(System.getProperty("user.dir"), "build").apply { mkdirs() }
         val user = identity()
         val seed = KeyGen.groupSeed()
@@ -103,20 +102,9 @@ class DistTest {
             """{"userSign":"${user.signPub.toHex()}","userBoxSecret":"${userBoxSecret(user)}","groupSeed":"${seed.toHex()}",""" +
                 """"adminKeys":"${ak.toHex()}","libSecret":"${lib.toHex()}","sck2":"${obj.raw.toHex()}","nodes":"${nodes.toHex()}"}"""
         )
-        // Объект, собранный узлом на Go (перенос базы знаний), читается здесь.
-        val fromGo = File(dir, "go-dist-vector.json")
-        if (fromGo.exists()) {
-            val v = kotlinx.serialization.json.Json.parseToJsonElement(fromGo.readText()) as kotlinx.serialization.json.JsonObject
-            fun hx(k: String) = (v[k] as kotlinx.serialization.json.JsonPrimitive).content.hexToBytes()
-            val o = NetObject.parse(hx("sck2"))
-            val secret = hx("libSecret")
-            assertEquals("""{"router":{"model":"GO"}}""", String(Envelope.unwrapShare(secret, X25519.publicFromPrivate(secret), o.sealed, NetObject.libInfo(o.id))))
-            val k = DistTx.parseAdminKeys(hx("adminKeys"))
-            assertEquals(2, k.epoch)
-        } else assertNull(null)
     }
 
-    // Секрет X25519 этого тестового участника нужен Go, чтобы открыть конверт.
+    // Секрет X25519 нужен внешнему потребителю вектора для открытия конверта.
     private fun userBoxSecret(id: Identity): String {
         val f = Identity::class.java.getDeclaredField("boxPriv").apply { isAccessible = true }
         return (f.get(id) as ByteArray).toHex()

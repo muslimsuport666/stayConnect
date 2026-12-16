@@ -1,13 +1,17 @@
 package com.stayconnect.app.p2p
 
+import android.content.ContextWrapper
 import com.stayconnect.app.crypto.Envelope
 import com.stayconnect.app.crypto.Identity
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
+import java.lang.reflect.Proxy
 import java.security.SecureRandom
 
 class P2pTest {
@@ -67,6 +71,59 @@ class P2pTest {
     }
 
     @Test
+    fun sharedScr1VectorIsAccepted() {
+        val raw = requireNotNull(javaClass.getResourceAsStream("/scr1-valid.hex"))
+            .bufferedReader().use { it.readText().trim().hexToBytes() }
+        val record = RecordBlock.parse(raw)
+
+        assertArrayEquals(ByteArray(16) { 4 }, record.id)
+        assertEquals(1L, record.version)
+        assertEquals("fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618", record.owner.toHex())
+    }
+
+    @Test
+    fun signedRecordIsStoredPendingAndPromotedWhenLedgerArrives() = runBlocking {
+        val owner = identity()
+        val id = uuidBytes("11111111-2222-3333-4444-555555555555")
+        val record = RecordBlock.build(
+            owner, id, 1, 0, 0, "Test", ByteArray(0), 0, 0, 0, 0, 0, 0, emptyList(),
+            Envelope.newDataKey(), PrivatePayload("", "", ""),
+        )
+        val objects = mutableMapOf<String, ObjectEntity>()
+        val catalog = mutableMapOf<String, CatalogEntity>()
+        val dao = Proxy.newProxyInstance(P2pDao::class.java.classLoader, arrayOf(P2pDao::class.java)) { _, method, args ->
+            when (method.name) {
+                "objectById" -> objects[args!![0] as String]
+                "allObjects" -> objects.values.toList()
+                "upsertObject" -> Unit.also { (args!![0] as ObjectEntity).let { objects[it.id] = it } }
+                "upsertCatalog" -> Unit.also { (args!![0] as CatalogEntity).let { catalog[it.id] = it } }
+                "deleteCatalog" -> Unit.also { catalog.remove(args!![0] as String) }
+                "catalog" -> catalog[args!![0] as String]
+                else -> error("Unexpected P2pDao call: ${method.name}")
+            }
+        } as P2pDao
+        val files = Files.createTempDirectory("stayconnect-block-store").toFile()
+        val context = object : ContextWrapper(null) {
+            override fun getFilesDir(): File = files
+        }
+
+        try {
+            val store = BlockStore(context, dao, membership = { null })
+            assertTrue(store.putAny(record.raw))
+            assertTrue(store.has(record.cid.toHex()))
+            assertFalse(objects.getValue(id.toHex()).trusted)
+            assertFalse(catalog.containsKey(id.toHex()))
+
+            store.reconcileMembership { it.contentEquals(owner.signPub) }
+
+            assertTrue(objects.getValue(id.toHex()).trusted)
+            assertTrue(catalog.containsKey(id.toHex()))
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun persistentNotaryNodeIsAdvertisedWithBothFlags() {
         val node = NodeRecord.build(identity(), yggBytes("202:1:2::3"), 7700, persistent = true, notary = true)
 
@@ -80,7 +137,7 @@ class P2pTest {
 
     /** Векторы для межплатформенной проверки P2P-форматов. */
     @Test
-    fun interopWithGo() {
+    fun writesP2pInteropVector() {
         val dir = File(System.getProperty("user.dir"), "build").apply { mkdirs() }
         val (signSeed, boxPriv) = Identity.generate()
         val me = Identity.fromPrivate(signSeed, boxPriv)
@@ -98,15 +155,6 @@ class P2pTest {
                 """"guardianBoxPriv":"${gBox.toHex()}","guardianSignSeed":"${gSign.toHex()}","myBoxPriv":"${boxPriv.toHex()}","myBoxPub":"${me.boxPub.toHex()}"}"""
         )
 
-        val fromGo = File(dir, "go-vector.json")
-        if (!fromGo.exists()) return
-        val v = Regex("\"(\\w+)\":\"([0-9a-f]*)\"").findAll(fromGo.readText()).associate { it.groupValues[1] to it.groupValues[2] }
-        val goBoxPriv = v.getValue("recipientBoxPriv").hexToBytes()
-        val recipient = Identity.fromPrivate(Identity.generate().first, goBoxPriv)
-        val entry = LedgerEntry.parse(v.getValue("entry").hexToBytes(), v.getValue("notary").hexToBytes())
-        assertEquals(TxType.REGISTER, entry.type)
-        val opened = recipient.unwrapShare(v.getValue("wrapped").hexToBytes(), ShareBlob.info(v.getValue("recordId").hexToBytes(), 2))
-        assertArrayEquals("from go".toByteArray(), opened)
     }
 
     /** Клиентский пересчёт журнала совпадает с балансами нотариуса. */

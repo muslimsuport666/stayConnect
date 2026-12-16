@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use curve25519_dalek::montgomery::MontgomeryPoint;
-use sccore::binfmt::{to_hex, Reader, Writer};
+use sccore::binfmt::{from_hex, to_hex, Reader, Writer};
 use sccore::crypto::{ed_pub, ed_sign, ed_verify, sha256};
 
 const MAX_RECORD: usize = 16 * 1024;
+const MAX_RECORD_BLOCK: usize = 16 * 1024;
 const MAX_BLOCK: usize = 64 * 1024 + 256;
 const MAX_PEERS: usize = 100_000;
 pub const MAX_PAGE: usize = 20_000;
@@ -47,6 +48,7 @@ struct ObjectMeta {
 
 pub struct P2pDb {
     dir: PathBuf,
+    lock_path: PathBuf,
     blocks_dir: PathBuf,
     peers_dir: PathBuf,
     sign_seed: [u8; 32],
@@ -73,6 +75,17 @@ impl P2pDb {
         let peers_dir = dir.join("peers");
         fs::create_dir_all(&blocks_dir)?;
         fs::create_dir_all(&peers_dir)?;
+        let lock_path = dir.join("p2p.lock");
+        let startup_lock = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        startup_lock.lock()?;
+        let startup_guard = FileLockGuard {
+            _file: startup_lock,
+        };
 
         let mut identity = load_or_make_identity(&dir.join("node.key"))?;
         let sign_seed: [u8; 32] = identity[..32].try_into().expect("fixed identity length");
@@ -83,6 +96,7 @@ impl P2pDb {
         let box_pub = MontgomeryPoint::mul_base_clamped(box_seed).to_bytes();
         let mut db = Self {
             dir: dir.clone(),
+            lock_path,
             blocks_dir,
             peers_dir,
             sign_seed,
@@ -99,6 +113,7 @@ impl P2pDb {
         db.load_objects()?;
         db.load_peers()?;
         db.load_cursors();
+        drop(startup_guard);
         Ok(db)
     }
 
@@ -143,6 +158,8 @@ impl P2pDb {
     }
 
     pub fn store_peer(&mut self, raw: &[u8]) -> Result<(), String> {
+        let _lock = self.lock_shared_dir().map_err(|e| e.to_string())?;
+        self.load_peers().map_err(|e| e.to_string())?;
         let peer = parse_node(raw, now_ms())?;
         if peer.sign == self.sign_pub {
             return Ok(());
@@ -169,6 +186,15 @@ impl P2pDb {
         .map_err(|e| e.to_string())?;
         self.peers.insert(peer.sign, peer);
         Ok(())
+    }
+
+    fn lock_shared_dir(&self) -> std::io::Result<FileLockGuard> {
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.lock_path)?;
+        lock_file.lock()?;
+        Ok(FileLockGuard { _file: lock_file })
     }
 
     pub fn store_discovered_peer(
@@ -452,6 +478,10 @@ impl P2pDb {
     }
 }
 
+struct FileLockGuard {
+    _file: File,
+}
+
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
@@ -647,6 +677,9 @@ fn parse_block(raw: &[u8]) -> Result<([u8; 16], u64, [u8; 32], [u8; 32]), String
     let magic = &raw[..4];
     let mut r = Reader::new(raw);
     if magic == b"SCR1" || magic == b"SCR2" {
+        if raw.len() > MAX_RECORD_BLOCK {
+            return Err("record too big".into());
+        }
         r.fixed(4).map_err(|e| e.0)?;
         let id: [u8; 16] = r.fixed(16).map_err(|e| e.0)?.try_into().unwrap();
         let version = r.u64().map_err(|e| e.0)?;
@@ -886,6 +919,36 @@ mod tests {
         assert!(db.store_block(&raw).is_err());
         assert!(db.index_page(0, 0, 10).is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shared_directory_lock_serializes_threads() {
+        let dir = temp_dir();
+        let db = P2pDb::open(&dir, None, 7700, 10).unwrap();
+        let lock = db.lock_shared_dir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _lock = db.lock_shared_dir().unwrap();
+            tx.send(()).unwrap();
+        });
+
+        assert!(rx.recv_timeout(Duration::from_millis(30)).is_err());
+        drop(lock);
+        rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        waiter.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shared_scr1_vector_is_accepted() {
+        let raw =
+            from_hex(include_str!("../../../../app/src/test/resources/scr1-valid.hex").trim());
+        let (id, version, cid, owner) = parse_block(&raw).unwrap();
+
+        assert_eq!(id, [4; 16]);
+        assert_eq!(version, 1);
+        assert_eq!(owner, ed_pub(&[9; 32]));
+        assert_eq!(cid, sha256(&raw));
     }
 
     #[test]

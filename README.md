@@ -1,6 +1,6 @@
 # stayConnect
 
-stayConnect is an Android app and a Linux server for collecting, encrypting, verifying, and sharing Wi-Fi network information.
+stayConnect is an Android app and a Rust Linux server for collecting, encrypting, verifying, and sharing Wi-Fi network information.
 
 The project combines:
 
@@ -76,6 +76,9 @@ The Android app can run a Yggdrasil node through `tcp_node`, packaged as
 `libyggnode.so` because Android launches it from `nativeLibraryDir`. Storage blocks
 are addressed by SHA-256 CID and copied between peers. Blocks and node announcements
 are verified before use.
+Signed blocks are retained even while the ledger is unavailable; records stay pending and out of the verified catalog
+until membership can be checked. The phone's 5 GB block cache evicts oldest public records first, preserving
+locally published and acquired records.
 
 The Android app supports a long-lived foreground storage node, but the node mode is optional.
 

@@ -189,10 +189,10 @@ class Settings(context: Context) {
         get() = p.getString("lastCrawlSummary", null)
         set(v) = p.edit { putString("lastCrawlSummary", v) }
 
-    /** Как часто фоновое обновление и синхронизация, минут (5, 15, 30, 60). */
+    /** Как часто фоновое обновление и синхронизация, минут (15, 30, 60). */
     var backgroundIntervalMin: Int
-        get() = p.getInt("bgInterval", 15)
-        set(v) = p.edit { putInt("bgInterval", v.coerceIn(5, 240)) }
+        get() = p.getInt("bgInterval", 15).coerceIn(15, 240)
+        set(v) = p.edit { putInt("bgInterval", v.coerceIn(15, 240)) }
 
     /** Как часто мерить сигнал Wi-Fi, секунд (30, 60, 120, 300). */
     var signalIntervalSec: Int

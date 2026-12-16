@@ -144,7 +144,7 @@ fun ProfileScreen(vm: MainViewModel, onAdmin: () -> Unit = {}, onLogs: () -> Uni
             )
             Text(str(R.string.bg_interval), style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(5, 15, 30, 60).forEach { m ->
+                listOf(15, 30, 60).forEach { m ->
                     FilterChip(
                         selected = bgInterval == m,
                         onClick = { bgInterval = m; vm.setBackgroundInterval(m) },

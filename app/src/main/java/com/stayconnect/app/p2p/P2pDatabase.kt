@@ -58,6 +58,25 @@ data class ObjectEntity(
     val signer: String,
     val storedAt: Long,
     val opened: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val trusted: Boolean = true,
+)
+
+@Entity(tableName = "rejected_blocks")
+data class RejectedBlockEntity(
+    @PrimaryKey val cid: String,
+    val reason: String,
+    val rejectedAt: Long,
+)
+
+@Entity(tableName = "pending_blocks", indices = [androidx.room.Index("lastAttemptAt")])
+data class PendingBlockEntity(
+    @PrimaryKey val cid: String,
+    val id: String,
+    val version: Long,
+    val base: String,
+    val lastAttemptAt: Long,
+    val failures: Int,
 )
 
 /**
@@ -78,6 +97,8 @@ data class GrantOutEntity(@PrimaryKey val gid: String, val recordId: String, val
 
 /** Краткая строка каталога: идентификатор, MAC, владелец. */
 data class CatalogBrief(val id: String, val bssid: String, val owner: String)
+
+data class EvictableBlock(val id: String, val cid: String)
 
 /** Номер и MAC замера — для чистки без чтения всех полей. */
 data class SampleId(val id: Long, val bssid: String)
@@ -152,6 +173,7 @@ interface P2pDao {
 
     @Upsert suspend fun upsertCatalog(c: CatalogEntity)
     @Query("SELECT * FROM catalog WHERE id = :id") suspend fun catalog(id: String): CatalogEntity?
+    @Query("DELETE FROM catalog WHERE id = :id") suspend fun deleteCatalog(id: String)
     @Query("SELECT * FROM catalog WHERE id = :id") fun observeCatalog(id: String): Flow<CatalogEntity?>
     @Query("SELECT * FROM catalog ORDER BY ssid COLLATE NOCASE") fun observeCatalog(): Flow<List<CatalogEntity>>
     @Query("SELECT * FROM catalog WHERE storedAt > :since") suspend fun catalogSince(since: Long): List<CatalogEntity>
@@ -177,14 +199,31 @@ interface P2pDao {
 
     @Upsert suspend fun upsertObject(o: ObjectEntity)
     @Query("SELECT * FROM objects WHERE id = :id") suspend fun objectById(id: String): ObjectEntity?
+    @Query("SELECT * FROM objects") suspend fun allObjects(): List<ObjectEntity>
+    @Query(
+        "SELECT id, cid FROM objects WHERE magic IN ('SCR1', 'SCR2') " +
+            "AND id NOT IN (SELECT uuid FROM published) AND id NOT IN (SELECT recordId FROM keys_in) " +
+            "ORDER BY storedAt ASC"
+    )
+    suspend fun evictableRecordBlocks(): List<EvictableBlock>
+    @Query("DELETE FROM objects WHERE id = :id") suspend fun deleteObject(id: String)
     @Query("SELECT * FROM objects WHERE storedAt > :since ORDER BY storedAt, id LIMIT :limit OFFSET :offset")
     suspend fun objectsSince(since: Long, limit: Int, offset: Int): List<ObjectEntity>
-    @Query("SELECT * FROM objects WHERE magic = :magic AND opened = 0") suspend fun unopened(magic: String): List<ObjectEntity>
+    @Query("SELECT * FROM objects WHERE magic = :magic AND opened = 0 AND trusted = 1") suspend fun unopened(magic: String): List<ObjectEntity>
     @Query("SELECT * FROM objects WHERE magic = :magic") suspend fun objectsOf(magic: String): List<ObjectEntity>
-    @Query("SELECT * FROM objects WHERE signer = :signer AND magic != 'SCR1'") suspend fun objectsBy(signer: String): List<ObjectEntity>
+    @Query("SELECT * FROM objects WHERE signer = :signer AND magic != 'SCR1' AND trusted = 1") suspend fun objectsBy(signer: String): List<ObjectEntity>
     @Query("UPDATE objects SET opened = 1 WHERE id = :id") suspend fun markOpened(id: String)
     @Query("UPDATE objects SET opened = 0 WHERE magic = :magic") suspend fun reopen(magic: String)
     @Query("SELECT COUNT(*) FROM objects WHERE magic = :magic") suspend fun objectCount(magic: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun rejectBlock(block: RejectedBlockEntity)
+    @Query("SELECT cid FROM rejected_blocks") suspend fun rejectedBlockCids(): List<String>
+
+    @Upsert suspend fun upsertPendingBlock(block: PendingBlockEntity)
+    @Query("SELECT * FROM pending_blocks WHERE cid = :cid") suspend fun pendingBlock(cid: String): PendingBlockEntity?
+    @Query("SELECT cid FROM pending_blocks") suspend fun pendingBlockCids(): List<String>
+    @Query("SELECT * FROM pending_blocks ORDER BY lastAttemptAt LIMIT :limit") suspend fun pendingBlocks(limit: Int): List<PendingBlockEntity>
+    @Query("DELETE FROM pending_blocks WHERE cid = :cid") suspend fun deletePendingBlock(cid: String)
 
     @Insert suspend fun insertSamples(s: List<SampleEntity>)
     @Query("UPDATE samples SET shared = 1 WHERE id IN (:ids)") suspend fun markShared(ids: List<Long>)
@@ -285,9 +324,10 @@ interface P2pDao {
 @Database(
     entities = [
         PeerEntity::class, CatalogEntity::class, ShareEntity::class, LedgerRow::class, PublishedEntity::class, ServerEntity::class,
-        ObjectEntity::class, LibEntryEntity::class, KeyInEntity::class, GrantOutEntity::class, SampleEntity::class,
+        ObjectEntity::class, RejectedBlockEntity::class, PendingBlockEntity::class, LibEntryEntity::class, KeyInEntity::class,
+        GrantOutEntity::class, SampleEntity::class,
     ],
-    version = 6,
+    version = 8,
     exportSchema = true,
 )
 abstract class P2pDatabase : RoomDatabase() {
@@ -297,9 +337,27 @@ abstract class P2pDatabase : RoomDatabase() {
         @Volatile private var instance: P2pDatabase? = null
         fun get(context: Context): P2pDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, P2pDatabase::class.java, "p2p.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(
+                    MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_8
+                )
                 .build().also { instance = it }
         }
+    }
+}
+
+/** v8: отдельно храним статус доверия, постоянные отказы и временные ошибки скачивания. */
+val MIGRATION_6_8 = object : androidx.room.migration.Migration(6, 8) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `objects` ADD COLUMN `trusted` INTEGER NOT NULL DEFAULT 1")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `rejected_blocks` (`cid` TEXT NOT NULL, `reason` TEXT NOT NULL, " +
+                "`rejectedAt` INTEGER NOT NULL, PRIMARY KEY(`cid`))"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `pending_blocks` (`cid` TEXT NOT NULL, `id` TEXT NOT NULL, `version` INTEGER NOT NULL, " +
+                "`base` TEXT NOT NULL, `lastAttemptAt` INTEGER NOT NULL, `failures` INTEGER NOT NULL, PRIMARY KEY(`cid`))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_blocks_lastAttemptAt` ON `pending_blocks` (`lastAttemptAt`)")
     }
 }
 

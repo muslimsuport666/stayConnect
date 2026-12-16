@@ -1,6 +1,9 @@
 package com.stayconnect.app.p2p
 
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 
 class BinException(message: String) : Exception(message)
 
@@ -67,7 +70,15 @@ class BinReader(private val b: ByteArray) {
         if (n > limit) throw BinException("field too long")
         return take(n.toInt())
     }
-    fun str(limit: Int): String = String(bytes(limit), Charsets.UTF_8)
+    fun str(limit: Int): String = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes(limit)))
+            .toString()
+    } catch (_: CharacterCodingException) {
+        throw BinException("invalid UTF-8")
+    }
     fun magic(m: String) {
         if (!take(m.length).contentEquals(m.toByteArray())) throw BinException("bad magic, want $m")
     }

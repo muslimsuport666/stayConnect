@@ -59,6 +59,9 @@ interface WifiNetworkDao {
     @Query("SELECT * FROM networks WHERE uuid = :uuid")
     suspend fun getByUuid(uuid: String): WifiNetwork?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM networks WHERE uuid = :uuid AND deleted = 0 AND dataKey IS NOT NULL AND dataKey != '')")
+    suspend fun hasSavedDataKey(uuid: String): Boolean
+
     /** Своя сеть с тем же MAC и именем — для уникальности по BSSID+SSID. */
     @Query("SELECT * FROM networks WHERE deleted = 0 AND owner = :owner AND bssid = :bssid AND ssid = :ssid LIMIT 1")
     suspend fun findByBssidSsid(owner: String, bssid: String, ssid: String): WifiNetwork?

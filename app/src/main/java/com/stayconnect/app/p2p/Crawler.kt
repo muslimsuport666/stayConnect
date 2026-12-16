@@ -19,10 +19,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Обход сети: от сервера и известных узлов по спискам их соседей (как в BitTorrent/IPFS),
- * у каждого узла — новые записи по индексу. Запускается раз в час и вручную.
+ * у каждого узла — новые записи по индексу. Запускается каждые 15 минут и вручную.
  */
 class Crawler(
     private val context: Context,
@@ -71,6 +72,9 @@ class Crawler(
         val newRecords = AtomicInteger(0)
         val reservedRecords = AtomicInteger(0)
         val blockGate = Semaphore(MAX_BLOCK_DOWNLOADS)
+        val rejectedCids = ConcurrentHashMap.newKeySet<String>().apply { addAll(dao.rejectedBlockCids()) }
+        val pendingCids = ConcurrentHashMap.newKeySet<String>().apply { addAll(dao.pendingBlockCids()) }
+        blocks.enforceStorageQuota()
         val reachable = AtomicInteger(0)
         val visited = HashSet<String>()
         val queue = ArrayDeque<PeerEntity>()
@@ -78,10 +82,11 @@ class Crawler(
         // Сначала журнал: по нему проверяется, что авторы объектов — участники сети.
         registry().ensureSeeded()
         runCatching { market().refreshLedger() }.onFailure { Log.w(TAG, "ledger", it) }
+        retryPendingBlocks(newRecords, reservedRecords, blockGate, rejectedCids, pendingCids)
         val servers = registry().p2pServers()
         val server = servers.firstOrNull()
         for (s in servers) {
-            if (visit(s, null, me, newRecords, reservedRecords, blockGate)) reachable.incrementAndGet()
+            if (visit(s, null, me, newRecords, reservedRecords, blockGate, rejectedCids, pendingCids)) reachable.incrementAndGet()
         }
         dao.peers()
             .filter { shouldAttempt(it, started) }
@@ -96,7 +101,10 @@ class Crawler(
             coroutineScope {
                 batch.map { p ->
                     async {
-                        val ok = visit(client.nodeUrl(p.ygg, p.port), p, me, newRecords, reservedRecords, blockGate)
+                        val ok = visit(
+                            client.nodeUrl(p.ygg, p.port), p, me, newRecords, reservedRecords, blockGate,
+                            rejectedCids, pendingCids
+                        )
                         if (ok) reachable.incrementAndGet()
                     }
                 }.awaitAll()
@@ -136,6 +144,8 @@ class Crawler(
         newRecords: AtomicInteger,
         reservedRecords: AtomicInteger,
         blockGate: Semaphore,
+        rejectedCids: MutableSet<String>,
+        pendingCids: MutableSet<String>,
     ): Boolean {
         val now = System.currentTimeMillis()
         return try {
@@ -145,15 +155,19 @@ class Crawler(
             var offset = 0
             var previousPage: Triple<Int, String, String>? = null
             while (true) {
-                // Offset pagination lets new Rust/Go/Android peers exchange indexes larger than 20k.
+                // Offset pagination supports indexes larger than one page across all peer versions.
                 val page = client.index(base, since, offset)
                 if (page.isEmpty()) break
                 val pageKey = Triple(page.size, page.first().id.toHex(), page.last().id.toHex())
-                if (offset > 0 && pageKey == previousPage) break
+                if (offset > 0 && pageKey == previousPage) {
+                    pullComplete.set(false)
+                    break
+                }
                 previousPage = pageKey
                 val candidates = page.filter { item ->
                     val known = dao.objectById(item.id.toHex())
-                    known == null || known.version < item.version
+                    (known == null || known.version < item.version) &&
+                        item.cid.toHex() !in rejectedCids && item.cid.toHex() !in pendingCids
                 }
                 val reserved = reserveRecords(reservedRecords, candidates.size)
                 val wanted = candidates.take(reserved)
@@ -164,14 +178,32 @@ class Crawler(
                             async {
                                 try {
                                     val added = blockGate.withPermit {
-                                        blocks.putAny(client.block(base, item.cid.toHex()))
+                                        blocks.putIndexed(item.id, item.cid, item.version, client.block(base, item.cid.toHex()))
                                     }
                                     if (added) newRecords.incrementAndGet()
                                     else reservedRecords.decrementAndGet()
                                 } catch (e: CancellationException) {
                                     throw e
+                                } catch (e: BinException) {
+                                    val cid = item.cid.toHex()
+                                    dao.rejectBlock(
+                                        RejectedBlockEntity(cid, (e.message ?: "invalid block").take(256), System.currentTimeMillis())
+                                    )
+                                    dao.deletePendingBlock(cid)
+                                    rejectedCids.add(cid)
+                                    pendingCids.remove(cid)
+                                    reservedRecords.decrementAndGet()
+                                    Log.w(TAG, "rejected block $cid from $base: ${e.message}")
                                 } catch (e: Exception) {
-                                    pullComplete.set(false)
+                                    val cid = item.cid.toHex()
+                                    val old = dao.pendingBlock(cid)
+                                    dao.upsertPendingBlock(
+                                        PendingBlockEntity(
+                                            cid, item.id.toHex(), item.version, base, System.currentTimeMillis(),
+                                            (old?.failures ?: 0) + 1,
+                                        )
+                                    )
+                                    pendingCids.add(cid)
                                     reservedRecords.decrementAndGet()
                                     Log.w(TAG, "block ${item.cid.toHex()} from $base failed", e)
                                 }
@@ -209,6 +241,55 @@ class Crawler(
         }
     }
 
+    private suspend fun retryPendingBlocks(
+        newRecords: AtomicInteger,
+        reservedRecords: AtomicInteger,
+        blockGate: Semaphore,
+        rejectedCids: MutableSet<String>,
+        pendingCids: MutableSet<String>,
+) {
+    coroutineScope {
+        dao.pendingBlocks(MAX_PENDING_RETRIES).map { pending ->
+            async {
+                if (pending.cid in rejectedCids) {
+                    dao.deletePendingBlock(pending.cid)
+                    pendingCids.remove(pending.cid)
+                    return@async
+                }
+                if (reserveRecords(reservedRecords, 1) == 0) return@async
+                try {
+                    val added = blockGate.withPermit {
+                        blocks.putIndexed(
+                            pending.id.hexToBytes(), pending.cid.hexToBytes(), pending.version,
+                            client.block(pending.base, pending.cid),
+                        )
+                    }
+                    if (added) newRecords.incrementAndGet() else reservedRecords.decrementAndGet()
+                    dao.deletePendingBlock(pending.cid)
+                    pendingCids.remove(pending.cid)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: BinException) {
+                    dao.rejectBlock(
+                        RejectedBlockEntity(pending.cid, (e.message ?: "invalid block").take(256), System.currentTimeMillis())
+                    )
+                    dao.deletePendingBlock(pending.cid)
+                    pendingCids.remove(pending.cid)
+                    rejectedCids.add(pending.cid)
+                    reservedRecords.decrementAndGet()
+                    Log.w(TAG, "rejected pending block ${pending.cid}: ${e.message}")
+                } catch (e: Exception) {
+                    dao.upsertPendingBlock(
+                        pending.copy(lastAttemptAt = System.currentTimeMillis(), failures = pending.failures + 1)
+                    )
+                    reservedRecords.decrementAndGet()
+                    Log.w(TAG, "pending block ${pending.cid} from ${pending.base} failed", e)
+                }
+                }
+        }.awaitAll()
+    }
+    }
+
     private fun reserveRecords(reserved: AtomicInteger, requested: Int): Int {
         while (true) {
             val current = reserved.get()
@@ -227,10 +308,11 @@ class Crawler(
 
         /** Ключ счётчика хода работы. */
         const val KEY = "crawl"
-        private const val MAX_PEERS = 500
-        private const val MAX_TIME = 10 * 60_000L
-        private const val MAX_BLOCK_DOWNLOADS = 4
-        private const val MAX_NEW_RECORDS = 5000
+        private const val MAX_PEERS = 1000
+        private const val MAX_TIME = 8 * 60_000L
+        private const val MAX_BLOCK_DOWNLOADS = 8
+        private const val MAX_NEW_RECORDS = 10_000
+        private const val MAX_PENDING_RETRIES = 64
         private const val INDEX_PAGE_SIZE = 20_000
     }
 }

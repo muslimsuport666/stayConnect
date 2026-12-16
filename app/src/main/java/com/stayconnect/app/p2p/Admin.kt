@@ -39,6 +39,7 @@ class DistService(
     private val _snap = MutableStateFlow<Snapshot?>(null)
     val snapshot: StateFlow<Snapshot?> = _snap
     private val mutex = Mutex()
+    private var reconciledLedgerHash: String? = null
 
     val keys: MyKeys get() = _snap.value?.keys ?: MyKeys.NONE
     val state: DistState? get() = _snap.value?.state ?: market().ledger.value?.let { DistState.from(it.history) }
@@ -46,21 +47,36 @@ class DistService(
 
     /** Пересчитать по журналу: кто я в администрации, какие ключи базы знаний у меня есть; открыть новые записи базы. */
     suspend fun update(): Snapshot? = mutex.withLock {
-        val ledger = market().ledger.value ?: return@withLock null
+        val ledger = market().ledger.value
+        if (ledger == null) {
+            if (reconciledLedgerHash != "unknown") {
+                blocks().reconcileMembership { null }
+                reconciledLedgerHash = "unknown"
+            }
+            return@withLock null
+        }
         val st = DistState.from(ledger.history)
         val k = MyKeys.discover(st, identity())
         val before = _snap.value?.keys?.libSecrets?.keys
         _snap.value = Snapshot(st, k)
+        val ledgerHash = ledger.history.lastOrNull()?.hash?.toHex() ?: "empty"
+        if (reconciledLedgerHash != ledgerHash) {
+            blocks().reconcileMembership(::membershipStatus)
+            reconciledLedgerHash = ledgerHash
+        }
         runCatching { library.refresh(k.libSecrets, reopen = before != k.libSecrets.keys) }.onFailure { Log.w(TAG, "library", it) }
         _snap.value
     }
 
     /** Автор объекта — участник сети, узел-нотариус или сам нотариус. */
-    fun allow(signer: ByteArray): Boolean {
-        val st = state ?: return false
+    fun membershipStatus(signer: ByteArray): Boolean? {
+        if (market().ledger.value == null) return null
+        val st = state ?: return null
         val h = signer.toHex()
         return h in st.active || st.notaryNodes.any { it.sign == h } || h == settings.notaryKey
     }
+
+    fun allow(signer: ByteArray): Boolean = membershipStatus(signer) == true
 
     // --- Администрация ---
 

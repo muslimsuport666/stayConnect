@@ -132,7 +132,10 @@ class RecordBlock(
             val signed = r.pos
             val sig = r.fixed(64)
             r.done()
-            if (nonce.size != 12 || (bssid.isNotEmpty() && bssid.size != 6) || ssid.isEmpty() || security > 2 || threshold > guardians.size) {
+            if (
+                nonce.size != 12 || (bssid.isNotEmpty() && bssid.size != 6) || ssid.isEmpty() ||
+                security > 2 || threshold > guardians.size || (flags and 0xfc) != 0
+            ) {
                 throw BinException("bad record fields")
             }
             if (!ed25519Verify(owner, r.slice(0, signed), sig)) throw BinException("bad record signature")

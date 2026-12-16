@@ -6,10 +6,17 @@ use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 const MAX_ADMIN_RESPONSE: usize = 1024 * 1024;
 const MAX_DIRECT_PEERS: usize = 1000;
+const MAX_PARALLEL_PROBES: usize = 32;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+type ProbePeer = ([u8; 32], [u8; 16], String);
 
 #[derive(Deserialize)]
 struct AdminResponse {
@@ -69,8 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn discover(db: &mut p2p::P2pDb, admin_api: SocketAddr, target_port: u16) -> Result<(), String> {
     let peers = get_connected_peers(admin_api)?;
-    let mut checked = 0usize;
-    let mut added = 0usize;
+    let mut candidates: Vec<ProbePeer> = Vec::new();
 
     for peer in peers
         .into_iter()
@@ -91,25 +97,60 @@ fn discover(db: &mut p2p::P2pDb, admin_api: SocketAddr, target_port: u16) -> Res
             continue;
         }
 
-        checked += 1;
         let base = format!("http://[{address}]:{target_port}");
-        let response = match p2p::http_request(&base, "GET", "/p2p/v1/node", &[], None) {
-            Ok(response) if response.status == 200 => response.body,
-            _ => continue,
-        };
-        if db
-            .store_discovered_peer(&response, &key, &ygg, target_port)
-            .is_ok()
-        {
-            added += 1;
-        }
+        candidates.push((key, ygg, base));
     }
+
+    let checked = candidates.len();
+    let responses = probe_peers(&candidates, |base| {
+        p2p::http_request_with_timeout(base, "GET", "/p2p/v1/node", &[], None, PROBE_TIMEOUT)
+            .ok()
+            .filter(|response| response.status == 200)
+            .map(|response| response.body)
+    });
+    let added = responses
+        .into_iter()
+        .filter(|(key, ygg, response)| {
+            db.store_discovered_peer(response, key, ygg, target_port)
+                .is_ok()
+        })
+        .count();
 
     println!(
         "tracker: {} direct Ygg peers checked on port {}, {} signed stayConnect node(s) added",
         checked, target_port, added
     );
     Ok(())
+}
+
+fn probe_peers<F>(peers: &[ProbePeer], request: F) -> Vec<([u8; 32], [u8; 16], Vec<u8>)>
+where
+    F: Fn(&str) -> Option<Vec<u8>> + Sync,
+{
+    if peers.is_empty() {
+        return Vec::new();
+    }
+
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel();
+    thread::scope(|scope| {
+        for _ in 0..peers.len().min(MAX_PARALLEL_PROBES) {
+            let tx = tx.clone();
+            let next = &next;
+            let request = &request;
+            scope.spawn(move || loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some((key, ygg, base)) = peers.get(i) else {
+                    break;
+                };
+                if let Some(response) = request(base) {
+                    let _ = tx.send((*key, *ygg, response));
+                }
+            });
+        }
+        drop(tx);
+        rx.into_iter().collect()
+    })
 }
 
 fn get_connected_peers(admin_api: SocketAddr) -> Result<Vec<AdminPeer>, String> {
@@ -172,5 +213,25 @@ mod tests {
         let response: AdminResponse = serde_json::from_slice(response).unwrap();
         assert_eq!(response.status, "error");
         assert_eq!(response.error.as_deref(), Some("admin disabled"));
+    }
+
+    #[test]
+    fn probes_peers_concurrently() {
+        let peers: Vec<ProbePeer> = (0..12)
+            .map(|i| ([i; 32], [i; 16], format!("http://peer-{i}")))
+            .collect();
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+
+        let responses = probe_peers(&peers, |base| {
+            let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(current, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(20));
+            active.fetch_sub(1, Ordering::SeqCst);
+            Some(base.as_bytes().to_vec())
+        });
+
+        assert_eq!(responses.len(), peers.len());
+        assert!(peak.load(Ordering::SeqCst) > 1);
     }
 }

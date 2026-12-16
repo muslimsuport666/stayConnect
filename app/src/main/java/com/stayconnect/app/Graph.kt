@@ -44,7 +44,11 @@ object Graph {
     /** База распределённой сети — нужна и для служебных операций (упаковка файла). */
     val p2pDatabase by lazy { P2pDatabase.get(app) }
     val p2pDao by lazy { p2pDatabase.dao() }
-    val blocks: BlockStore by lazy { BlockStore(app, p2pDao) { dist.allow(it) } }
+    val blocks: BlockStore by lazy {
+        BlockStore(app, p2pDao, { dist.membershipStatus(it) }, { identity.signPub.toHex() }) {
+            db.networks().hasSavedDataKey(it)
+        }
+    }
     val p2pClient by lazy { P2pClient() }
     val servers by lazy { ServerRegistry(p2pDao, p2pClient, settings) }
     val notary by lazy { NotaryClient(app, p2pClient, settings, servers) { identity } }
