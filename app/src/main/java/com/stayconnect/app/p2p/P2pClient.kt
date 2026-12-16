@@ -41,6 +41,16 @@ class P2pClient {
                 if (!r.isSuccessful) throw P2pException(r.code, String(bytes).trim().ifBlank { "HTTP ${r.code}" }.take(200))
                 bytes
             }
+        } else if (YggNode.address == target.first) {
+            YggNode.use(com.stayconnect.app.Graph.app) {
+                val localUrl = localNodeUrl(url, target.second)
+                val req = Request.Builder().url(localUrl).method(method, body.toRequestBody(octet)).build()
+                slowYgg.newCall(req).execute().use { r ->
+                    val bytes = r.body?.bytes() ?: ByteArray(0)
+                    if (!r.isSuccessful) throw P2pException(r.code, String(bytes).trim().ifBlank { "HTTP ${r.code}" }.take(200))
+                    bytes
+                }
+            }
         } else {
             val localPort = YggNode.ensureForward(com.stayconnect.app.Graph.app, target.first, target.second)
             YggNode.use(com.stayconnect.app.Graph.app) {
@@ -70,6 +80,11 @@ class P2pClient {
         // Адреса Yggdrasil доступны только через локальный узел: поднимаем его на время запроса.
         val target = yggTarget(url)
         if (target == null) return exec(url)
+        if (YggNode.address == target.first) {
+            return YggNode.use(com.stayconnect.app.Graph.app) {
+                exec(localNodeUrl(url, target.second))
+            }
+        }
         val localPort = YggNode.ensureForward(com.stayconnect.app.Graph.app, target.first, target.second)
         return YggNode.use(com.stayconnect.app.Graph.app) {
             exec(forwardedUrl(url, localPort))
@@ -161,6 +176,13 @@ class P2pClient {
             val authority = rest.substringBefore('/')
             val suffix = rest.removePrefix(authority)
             return "http://127.0.0.1:$localPort$suffix"
+        }
+
+        private fun localNodeUrl(url: String, port: Int): String {
+            val rest = url.substringAfter("://")
+            val authority = rest.substringBefore('/')
+            val suffix = rest.removePrefix(authority)
+            return "http://127.0.0.1:$port$suffix"
         }
     }
 }
