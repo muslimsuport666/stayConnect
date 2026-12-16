@@ -4,8 +4,9 @@ See LICENSE for the complete license text.
 The bundled Yggdrasil-lite tcp_node is built from:
 https://github.com/vasil646srb/yggdrasil-lite/tree/7f3c80ad8dbe98e69b9aacee427bd24688e11277
 
-The pinned upstream Cargo.toml declares MPL-2.0. The local SOCKS5 changes are
-in scripts/patches/yggdrasil-lite-socks.patch. The Linux release bundle includes
+The pinned upstream Cargo.toml declares MPL-2.0. Local SOCKS5 and Yggdrasil
+settings/ping changes are in scripts/patches/yggdrasil-lite-socks.patch and
+scripts/patches/yggdrasil-lite-settings.patch. The Linux release bundle includes
 the patched corresponding source, and scripts/build-ygg.sh documents the Android
 build inputs. The Android binary is a separate process packaged as libyggnode.so;
 it is not linked into the application process.

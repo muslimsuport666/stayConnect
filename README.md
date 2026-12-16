@@ -122,7 +122,8 @@ Build the Android JNI library:
 ```
 
 For the Yggdrasil process, check out the pinned source commit from [NOTICE](./NOTICE),
-apply `scripts/patches/yggdrasil-lite-socks.patch`, then run:
+apply `scripts/patches/yggdrasil-lite-socks.patch` and
+`scripts/patches/yggdrasil-lite-settings.patch`, then run:
 
 ```bash
 YGG=/path/to/patched/yggdrasil-lite ./scripts/build-ygg.sh

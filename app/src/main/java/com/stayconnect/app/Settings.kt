@@ -169,6 +169,34 @@ class Settings(context: Context) {
         get() = p.getBoolean("nodePersistent", false)
         set(v) = p.edit { putBoolean("nodePersistent", v) }
 
+    var yggUsePublicPeers: Boolean
+        get() = p.getBoolean("yggUsePublicPeers", true)
+        set(v) = p.edit { putBoolean("yggUsePublicPeers", v) }
+
+    /** One TCP peer URI per line, e.g. tcp://peer.example:12345. */
+    var yggManualPeers: String
+        get() = p.getString("yggManualPeers", "").orEmpty()
+        set(v) = p.edit { putString("yggManualPeers", v) }
+
+    /** Desired number of outbound Ygg peer connections (1..32). */
+    var yggTargetPeers: Int
+        get() = p.getInt("yggTargetPeers", 3).coerceIn(1, 32)
+        set(v) = p.edit { putInt("yggTargetPeers", v.coerceIn(1, 32)) }
+
+    /** TCP connect and candidate-probe timeout, in seconds (2..30). */
+    var yggPeerTimeoutSeconds: Int
+        get() = p.getInt("yggPeerTimeoutSeconds", 15).coerceIn(2, 30)
+        set(v) = p.edit { putInt("yggPeerTimeoutSeconds", v.coerceIn(2, 30)) }
+
+    /** Ygg overlay quality/routing recheck interval, in seconds (10..3600). */
+    var yggQualityIntervalSeconds: Int
+        get() = p.getInt("yggQualityIntervalSeconds", 300).coerceIn(10, 3600)
+        set(v) = p.edit { putInt("yggQualityIntervalSeconds", v.coerceIn(10, 3600)) }
+
+    var yggRespondToPings: Boolean
+        get() = p.getBoolean("yggRespondToPings", false)
+        set(v) = p.edit { putBoolean("yggRespondToPings", v) }
+
     var lastCrawlAt: Long
         get() = p.getLong("lastCrawlAt", 0)
         set(v) = p.edit { putLong("lastCrawlAt", v) }

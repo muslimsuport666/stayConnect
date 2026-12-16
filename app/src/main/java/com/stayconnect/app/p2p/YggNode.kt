@@ -19,6 +19,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -107,18 +111,45 @@ object YggNode {
         }
     }
 
+    suspend fun restart(context: Context): Boolean {
+        val restarted = lock.withLock {
+            val oldProcess = process
+            if (oldProcess?.isAlive != true) return@withLock false
+            stopLocked()
+            withContext(Dispatchers.IO) {
+                if (!oldProcess.waitFor(5, TimeUnit.SECONDS)) {
+                    oldProcess.destroyForcibly()
+                    if (!oldProcess.waitFor(5, TimeUnit.SECONDS)) {
+                        error("Timed out stopping the Yggdrasil process")
+                    }
+                }
+            }
+            start(context.applicationContext)
+            true
+        }
+        return !restarted || awaitReady()
+    }
+
     private suspend fun start(context: Context) = withContext(Dispatchers.IO) {
         val exe = File(context.applicationInfo.nativeLibraryDir, "libyggnode.so")
         if (!exe.canExecute()) {
             _status.value = Status(error = str(R.string.s_75097640))
             return@withContext
         }
-        val peers = ensurePeers(context)
+        val settings = Graph.settings
+        val publicPeers = if (settings.yggUsePublicPeers) ensurePeers(context) else null
+        val customPeers = parseYggPeerUris(settings.yggManualPeers)
+        val peers = buildPeerFile(context, publicPeers, customPeers)
         val key = File(context.filesDir, "ygg.key")
         val cmd = mutableListOf(
-            exe.absolutePath, "--key", key.absolutePath, "--no-public",
-            "--socks", "127.0.0.1:$SOCKS_PORT", "--forward", "$STORE_PORT", "--open", "$STORE_PORT", "--target", "3",
+            exe.absolutePath, "--key", key.absolutePath,
+            "--socks", "127.0.0.1:$SOCKS_PORT", "--forward", "$STORE_PORT", "--open", "$STORE_PORT",
+            "--target", settings.yggTargetPeers.toString(),
+            "--peer-timeout", settings.yggPeerTimeoutSeconds.toString(),
+            "--quality-interval", settings.yggQualityIntervalSeconds.toString(),
         )
+        if (!settings.yggUsePublicPeers) cmd += "--no-public"
+        if (settings.yggRespondToPings) cmd += "--ping-replies"
         if (peers != null) cmd += listOf("--peers", peers.absolutePath)
         StorageServer.start(context)
         val p = ProcessBuilder(cmd).directory(context.filesDir).redirectErrorStream(true).start()
@@ -217,6 +248,27 @@ object YggNode {
         }.getOrElse {
             Log.w(TAG, "peers list download failed", it)
             file.takeIf { it.isFile }
+        }
+    }
+
+    private fun buildPeerFile(context: Context, publicPeers: File?, customPeers: List<String>): File? {
+        if (customPeers.isEmpty()) return publicPeers
+        val publicList = publicPeers?.let { file ->
+            val parsed = Json.parseToJsonElement(file.readText()) as? JsonObject
+                ?: error("Public peer list must be a JSON object")
+            parsed
+        }
+        val customList = buildJsonObject {
+            customPeers.forEach { uri ->
+                put(uri, buildJsonObject { put("up", true) })
+            }
+        }
+        val combined = buildJsonObject {
+            publicList?.forEach { (key, value) -> put(key, value) }
+            put("stayConnect-manual-peers", customList)
+        }
+        return File(context.filesDir, "peers-active.json").apply {
+            writeText(combined.toString())
         }
     }
 

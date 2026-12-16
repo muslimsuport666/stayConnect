@@ -70,6 +70,11 @@ fun ServersSection(vm: MainViewModel) {
         Icon(Icons.Default.TravelExplore, null)
         Text(str(R.string.s_ad79ffcd))
     }
+    Text(
+        str(R.string.ygg_server_check_note),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -354,6 +354,7 @@ private fun WalletAndNode(vm: MainViewModel) {
         onEnabledChange = { persistent = it },
         required = notary,
     )
+    YggSettingsSection()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(str(R.string.notary_title))

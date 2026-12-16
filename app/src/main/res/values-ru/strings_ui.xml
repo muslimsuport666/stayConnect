@@ -731,6 +731,25 @@
     <string name="public_key_copied">Публичный ключ скопирован</string>
     <string name="p2p_node_starting">Запускаю ноду и синхронизирую данные…</string>
     <string name="p2p_node_off">Нода выключена</string>
+    <string name="ygg_settings_title">Настройки сети Yggdrasil</string>
+    <string name="ygg_public_peers">Использовать публичный список узлов</string>
+    <string name="ygg_public_peers_description">Загружать известные публичные узлы Yggdrasil.</string>
+    <string name="ygg_manual_peers">Узлы вручную</string>
+    <string name="ygg_manual_peers_description">По одному адресу tcp://хост:порт на строку. IPv6: tcp://[адрес]:порт.</string>
+    <string name="ygg_settings_invalid_peers">Введите корректный адрес tcp://хост:порт на каждой строке.</string>
+    <string name="ygg_target_peers">Число узлов</string>
+    <string name="ygg_peer_timeout">Таймаут (с)</string>
+    <string name="ygg_quality_interval">Проверка качества (с)</string>
+    <string name="ygg_settings_limits">Узлов: 1–32 · таймаут: 2–30 секунд · проверка качества: 10–3600 секунд.</string>
+    <string name="ygg_ping_replies">Отвечать на ping Yggdrasil</string>
+    <string name="ygg_ping_replies_description">Отвечать на входящие ICMPv6 echo-запросы, адресованные этому узлу.</string>
+    <string name="ygg_settings_apply">Сохранить и применить</string>
+    <string name="ygg_settings_saving">Применяю настройки Yggdrasil…</string>
+    <string name="ygg_settings_applied">Настройки сохранены, работающая нода перезапущена.</string>
+    <string name="ygg_settings_saved">Настройки сохранены и применятся при следующем запуске ноды.</string>
+    <string name="ygg_settings_restart_failed">Настройки сохранены, но нода не смогла запуститься.</string>
+    <string name="ygg_settings_error">Не удалось перезапустить Yggdrasil: %1$s</string>
+    <string name="ygg_server_check_note">«Найти серверы» проверяет HTTP-службы stayConnect, а не ICMP ping.</string>
     <string name="device_attestation_required">Этот сервер всё ещё требует строгую аттестацию. Обновите или перезапустите его с SC_ATTESTATION=off.</string>
     <string name="android_id_unavailable">Android не предоставил идентификатор устройства, поэтому подтверждение продолжить нельзя.</string>
     <string name="server_connection_lost">Связь с активным сервером потеряна.</string>
