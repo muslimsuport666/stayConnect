@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import com.stayconnect.app.ui.AccessScreen
 import com.stayconnect.app.ui.CatalogDetailScreen
 import com.stayconnect.app.ui.CatalogScreen
@@ -190,9 +191,10 @@ private fun AppRoot(shared: Intent?, onSharedHandled: () -> Unit) {
         },
     ) { padding ->
         // Переключение режима: начинаем с главного экрана выбранного режима.
-        LaunchedEffect(vm.simpleMode, route) {
+        LaunchedEffect(vm.simpleMode) {
             val target = if (vm.simpleMode) "simple" else "list"
-            if (route != null && route != target) {
+            val currentRoute = nav.currentBackStackEntryFlow.first().destination.route
+            if (currentRoute != target) {
                 nav.navigate(target) {
                     popUpTo(nav.graph.findStartDestination().id) { inclusive = true }
                     launchSingleTop = true
