@@ -9,6 +9,8 @@ import com.google.crypto.tink.subtle.Random
 import com.stayconnect.app.Settings
 import com.stayconnect.app.crypto.Identity
 import com.stayconnect.app.crypto.sha256
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class NotaryInfo(
     val key: ByteArray, val starter: Long, val publishReward: Long, val confirmReward: Long, val maxPrice: Long,
@@ -146,6 +148,7 @@ class NotaryClient(
     private val client: P2pClient,
     private val settings: Settings,
     private val registry: ServerRegistry,
+    private val dao: P2pDao,
     private val identity: () -> Identity,
 ) {
     /**
@@ -163,6 +166,7 @@ class NotaryClient(
      */
     private val failLock = Any()
     private val failed = HashMap<String, Long>()
+    private val localSubmitMutex = Mutex()
     private var parsedNotary: String? = null
     private var parsedKey: String? = null
 
@@ -272,7 +276,12 @@ class NotaryClient(
         val req = txRequest(signer, type, body, attachment)
         localEngine()?.let {
             return try {
-                LedgerEntry.parse(it.submit(req), notaryKey())
+                localSubmitMutex.withLock {
+                    val key = it.notaryHex.hexToBytes()
+                    val entry = LedgerEntry.parse(it.submit(req), key)
+                    dao.putLedger(listOf(LedgerRow(it.notaryHex, entry.seq, entry.raw)))
+                    entry
+                }
             } catch (e: NotaryReject) {
                 throw P2pException(e.code, e.message ?: "rejected")
             }

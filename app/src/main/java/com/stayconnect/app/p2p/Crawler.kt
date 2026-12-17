@@ -58,16 +58,19 @@ class Crawler(
     suspend fun crawl(): Result = mutex.withLock {
         DbProgress.begin(KEY, str(R.string.dbstate_task_crawl))
         try {
-            YggNode.use(context) { crawlLocked() }
+            val myAddress = YggNode.use(context) {
+                YggNode.address ?: error("Yggdrasil node has no overlay address")
+            }
+            crawlLocked(myAddress)
         } finally {
             DbProgress.finish(KEY)
         }
     }
 
-    private suspend fun crawlLocked(): Result {
+    private suspend fun crawlLocked(myAddress: String): Result {
         val started = System.currentTimeMillis()
         val me = NodeRecord.build(
-            identity(), yggBytes(YggNode.address!!), YggNode.STORE_PORT, YggNode.persistent, YggNode.notary,
+            identity(), yggBytes(myAddress), YggNode.STORE_PORT, YggNode.persistent, YggNode.notary,
         )
         val newRecords = AtomicInteger(0)
         val reservedRecords = AtomicInteger(0)

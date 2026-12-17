@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Search
@@ -25,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -32,6 +34,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,13 +48,20 @@ import com.stayconnect.app.Graph
 import com.stayconnect.app.p2p.CatalogEntity
 import com.stayconnect.app.p2p.LedgerState
 import com.stayconnect.app.p2p.MarketState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 fun stateLabel(entry: CatalogEntity, ledger: LedgerState?): String =
     ledger?.state(entry.id)?.label ?: str(R.string.s_0f7736ea)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CatalogScreen(vm: MainViewModel, onOpen: (String) -> Unit, onNearby: () -> Unit = {}) {
+fun CatalogScreen(
+    vm: MainViewModel,
+    onOpen: (String) -> Unit,
+    onNearby: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
+) {
     val catalog by vm.catalog.collectAsStateWithLifecycle()
     val ledger by vm.ledger.collectAsStateWithLifecycle()
     val node by vm.nodeStatus.collectAsStateWithLifecycle()
@@ -60,25 +70,47 @@ fun CatalogScreen(vm: MainViewModel, onOpen: (String) -> Unit, onNearby: () -> U
     var query by rememberSaveable { mutableStateOf("") }
     var onlyConfirmed by rememberSaveable { mutableStateOf(false) }
     val scan by vm.lastScan.collectAsStateWithLifecycle()
+    val isMember = vm.isMember
+    val meHex = vm.meHex
     // Без обычного доступа видны только сети, которые телефон видит рядом (совпал BSSID).
-    val nearbyIds = remember(scan, catalog) {
-        com.stayconnect.app.wifi.NearbyMatcher.match(scan, emptyList(),
-            catalog.map { com.stayconnect.app.wifi.CatalogRef(it.id, it.ssid, it.bssid) })
-            .filter { it.catalog != null && it.catalogKind != com.stayconnect.app.wifi.MatchKind.NAME }
-            .mapNotNull { it.catalog?.id }.toSet()
+    var filtered by remember { mutableStateOf(emptyList<CatalogEntity>()) }
+    LaunchedEffect(scan, catalog, query, onlyConfirmed, isMember, meHex, ledger) {
+        filtered = withContext(Dispatchers.Default) {
+            val nearbyIds = if (isMember) emptySet() else {
+                com.stayconnect.app.wifi.NearbyMatcher.match(
+                    scan,
+                    emptyList(),
+                    catalog.map { com.stayconnect.app.wifi.CatalogRef(it.id, it.ssid, it.bssid) },
+                )
+                    .filter { it.catalog != null && it.catalogKind != com.stayconnect.app.wifi.MatchKind.NAME }
+                    .mapNotNull { it.catalog?.id }
+                    .toSet()
+            }
+            catalog.filter {
+                (isMember || it.id in nearbyIds || it.owner == meHex) &&
+                    (query.isBlank() || it.ssid.contains(query.trim(), true) || it.bssid.contains(query.trim(), true)) &&
+                    (!onlyConfirmed || ledger?.state(it.id) == MarketState.CONFIRMED)
+            }
+        }
     }
-    val visible = if (vm.isMember) catalog else catalog.filter { it.id in nearbyIds || it.owner == vm.meHex }
 
     VmEffects(vm, snackbar)
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text(if (vm.isMember) str(R.string.s_b4e483d1) else str(R.string.s_aaafe51f)) }) },
+        topBar = {
+            TopAppBar(
+                title = { Text(if (vm.isMember) str(R.string.s_b4e483d1) else str(R.string.s_aaafe51f)) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, str(R.string.s_2b0b0225))
+                        }
+                    }
+                },
+            )
+        },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        val filtered = visible.filter {
-            (query.isBlank() || it.ssid.contains(query.trim(), true) || it.bssid.contains(query.trim(), true)) &&
-                (!onlyConfirmed || ledger?.state(it.id) == MarketState.CONFIRMED)
-        }
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding() + 4.dp, bottom = padding.calculateBottomPadding() + 16.dp),

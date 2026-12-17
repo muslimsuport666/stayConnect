@@ -35,7 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 fun TopStatus(vm: MainViewModel, onClick: () -> Unit) {
     val ledger by vm.ledger.collectAsStateWithLifecycle()
     val servers by vm.serverList.collectAsStateWithLifecycle()
-    val catalog by vm.catalog.collectAsStateWithLifecycle()
+    val networkCount by vm.networkCount.collectAsStateWithLifecycle()
     val task = vm.bgTasks.lastOrNull()
     Surface(color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
         Row(
@@ -61,7 +61,7 @@ fun TopStatus(vm: MainViewModel, onClick: () -> Unit) {
             )
             Icon(Icons.Default.Wifi, null, Modifier.size(16.dp))
             Text(
-                str(R.string.db_count, catalog.size),
+                str(R.string.db_count, networkCount),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,

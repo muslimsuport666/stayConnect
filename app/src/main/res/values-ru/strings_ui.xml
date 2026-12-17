@@ -317,6 +317,8 @@
     <string name="s_7a112053">Источник</string>
     <string name="s_7a5a1557">Ключ OpenRouter сохранён</string>
     <string name="s_7a8fa9f8">Сети</string>
+    <string name="networks_load_more">Загрузить ещё %1$d</string>
+    <string name="networks_no_search_results">По запросу сети не найдены</string>
     <string name="s_7b57c161">Стандарты Wi-Fi</string>
     <string name="s_7c05f7f1">\u0020· жалоб «не подходит»: %1$s</string>
     <string name="s_7c079198">Пока никого. Отсканируйте QR-код ключа друга.</string>

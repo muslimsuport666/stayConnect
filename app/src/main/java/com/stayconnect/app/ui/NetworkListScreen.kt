@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
@@ -46,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -53,9 +53,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.journeyapps.barcodescanner.ScanContract
-import com.stayconnect.app.data.Contact
 import com.stayconnect.app.data.RecordSource
 import com.stayconnect.app.data.WifiNetwork
 import com.stayconnect.app.data.WifiSecurity
@@ -87,6 +84,8 @@ fun NetworkListScreen(
 ) {
     val context = LocalContext.current
     val networks by vm.networks.collectAsStateWithLifecycle()
+    val networkCount by vm.networkCount.collectAsStateWithLifecycle()
+    val hasMoreNetworks by vm.hasMoreNetworks.collectAsStateWithLifecycle()
     val contacts by vm.contacts.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var query by rememberSaveable { mutableStateOf("") }
@@ -191,21 +190,14 @@ fun NetworkListScreen(
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         val all = networks ?: return@Scaffold
-        if (all.isEmpty()) {
+        if (all.isEmpty() && query.isBlank()) {
             EmptyState(Modifier.padding(padding))
             return@Scaffold
         }
         val names = remember(contacts) { contacts.associate { it.signKey to it.name } }
         // Поиск делает база: список приходит уже отфильтрованным.
         val filtered = all
-        val listState = rememberLazyListState()
-        // Дошли до конца загруженного — подгружаем следующую страницу.
-        LaunchedEffect(listState) {
-            snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-                .collect { last -> if (last >= all.size - 40) vm.loadMoreNetworks() }
-        }
         LazyColumn(
-            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
@@ -214,7 +206,7 @@ fun NetworkListScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (all.size > 5) item {
+            if (networkCount > 0) item {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it; vm.setNetworkSearch(it) },
@@ -224,9 +216,28 @@ fun NetworkListScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            if (filtered.isEmpty()) {
+                item {
+                    Text(
+                        str(R.string.networks_no_search_results),
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             items(filtered, key = { it.id }) { network ->
                 val ownerName = if (network.owner == vm.me) null else names[network.owner] ?: str(R.string.s_116194c5)
                 NetworkCard(network, ownerName, onClick = { onOpen(network.id) })
+            }
+            if (hasMoreNetworks) {
+                item {
+                    OutlinedButton(
+                        onClick = vm::loadMoreNetworks,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(str(R.string.networks_load_more, MainViewModel.PAGE))
+                    }
+                }
             }
         }
     }

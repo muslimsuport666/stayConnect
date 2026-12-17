@@ -46,7 +46,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -61,8 +63,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val me: String get() = repo.me
 
     /**
-     * Сколько сетей показываем сейчас: страница × число подгруженных страниц.
-     * Список растёт по мере прокрутки — в памяти не вся база, а нужная часть.
+     * Сколько сетей показываем сейчас: по 100 на каждое явное нажатие «Загрузить ещё».
      */
     private val pageLimit = MutableStateFlow(PAGE)
 
@@ -70,13 +71,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val searchQuery = MutableStateFlow<String?>(null)
 
     /**
-     * Список сетей — постранично: в памяти не вся база, а несколько страниц.
-     * Поиск делает база, поэтому он не ограничен загруженными страницами.
+     * Список сетей — постранично: загружаются только запрошенные страницы.
      */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val networks: StateFlow<List<WifiNetwork>?> = combine(pageLimit, searchQuery) { limit, q -> limit to q }
         .flatMapLatest { (limit, q) ->
-            if (q != null) repo.observeSearch(q, SEARCH_LIMIT) else repo.observeLimit(limit)
+            if (q != null) repo.observeSearch(q, limit) else repo.observeLimit(limit)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -84,12 +84,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val networkCount: StateFlow<Int> = repo.observeCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
-    /** Есть ли ещё сети за загруженными страницами. */
-    val hasMoreNetworks: Boolean get() = searchQuery.value == null && pageLimit.value < networkCount.value
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val matchingNetworkCount: StateFlow<Int> = searchQuery
+        .flatMapLatest { query -> if (query == null) repo.observeCount() else repo.observeSearchCount(query) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    /** Есть ли ещё сети за уже загруженными страницами. */
+    val hasMoreNetworks: StateFlow<Boolean> = combine(pageLimit, matchingNetworkCount) { limit, count ->
+        limit < count
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** Догрузить следующую страницу сетей. */
     fun loadMoreNetworks() {
-        if (hasMoreNetworks) pageLimit.value += PAGE
+        if (hasMoreNetworks.value) pageLimit.value = minOf(pageLimit.value + PAGE, matchingNetworkCount.value)
     }
 
     /** Поиск: база ищет сама, загруженные страницы сбрасываются. */
@@ -99,11 +106,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
-        /** Сколько сетей держим в памяти за раз — остальные подгружаются по мере прокрутки. */
-        const val PAGE = 200
-
-        /** Сколько найденных сетей показывать в поиске. */
-        const val SEARCH_LIMIT = 2000
+        /** Сколько сетей добавлять по одному явному запросу на экране. */
+        const val PAGE = 100
     }
 
     /** Свои сети — для массовой публикации. */
@@ -415,7 +419,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncNow() = inBackground("sync", str(R.string.s_b74947a5)) {
-        Graph.sync.syncNow()
+        Graph.sync.syncNow().getOrThrow()
+        Graph.crawler.crawl()
         syncStatus = syncStatusText()
         settings.lastSyncError?.let { say(it) } ?: say(str(R.string.s_34e1413d))
     }
@@ -625,6 +630,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var isMember by mutableStateOf(Graph.dist.isMember)
         private set
+
+    init {
+        viewModelScope.launch {
+            Graph.dist.snapshot.collect { updateRoles() }
+        }
+        viewModelScope.launch {
+            com.stayconnect.app.p2p.Election.status
+                .map { it.term to it.iAm }
+                .distinctUntilChanged()
+                .collect { updateRoles() }
+        }
+    }
 
     private fun updateRoles() {
         isAdmin = computeAdmin()

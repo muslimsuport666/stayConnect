@@ -22,7 +22,8 @@ class Repository(
     val me: String get() = identity().id
 
     fun observeLimit(limit: Int): Flow<List<WifiNetwork>> = dao.observeLimit(limit)
-    fun observeSearch(q: String, limit: Int): Flow<List<WifiNetwork>> = dao.observeSearch(q, limit)
+    fun observeSearch(q: String, limit: Int): Flow<List<WifiNetwork>> = dao.observeSearch("%$q%", limit)
+    fun observeSearchCount(q: String): Flow<Int> = dao.observeSearchCount("%$q%")
     fun observeCount(): Flow<Int> = dao.observeCount()
     fun observeOwned(owner: String): Flow<List<WifiNetwork>> = dao.observeOwned(owner)
     fun observeByUuid(uuid: String): Flow<WifiNetwork?> = dao.observeByUuid(uuid)

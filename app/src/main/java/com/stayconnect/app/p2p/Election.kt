@@ -13,10 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Выборы нотариуса между живыми узлами (машина состояний — в Rust-ядре).
@@ -38,18 +36,13 @@ object Election {
 
     private val _status = MutableStateFlow(Status())
     val status: StateFlow<Status> = _status
+    private val lastPeerFailure = ConcurrentHashMap<String, Long>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO +
         kotlinx.coroutines.CoroutineExceptionHandler { _, e -> Log.w(TAG, "election task failed", e) })
     private var job: Job? = null
     @Volatile var core: ElectionCore? = null
         private set
-
-    private val fast by lazy {
-        Graph.p2pClient.clientFor("http://[200::1]:1").newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).callTimeout(7, TimeUnit.SECONDS)
-            .build()
-    }
 
     @Synchronized
     fun start(context: Context) {
@@ -150,21 +143,34 @@ object Election {
             .map { Graph.p2pClient.nodeUrl(it.ygg, it.port) }
     }
 
-    private fun broadcast(peers: List<String>, path: String, body: ByteArray) {
-        if (body.isEmpty()) return
-        for (u in peers) scope.launch {
-            runCatching {
-                fast.newCall(
-                    Request.Builder().url("$u$path")
-                        .post(body.toRequestBody("application/octet-stream".toMediaType())).build()
-                ).execute().close()
-            }
+    private suspend fun get(url: String): ByteArray? = try {
+        Graph.p2pClient.call("GET", url).also { lastPeerFailure.remove(url) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logPeerFailure("get election", url, e)
+        null
+    }
+
+    private fun logPeerFailure(operation: String, url: String, error: Exception) {
+        val now = System.currentTimeMillis()
+        val previous = lastPeerFailure.put(url, now)
+        if (previous == null || now - previous >= 30_000L) {
+            AppLog.w("election", "$operation failed for $url: ${error.message ?: error.javaClass.simpleName}")
         }
     }
 
-    private fun get(url: String): ByteArray? = runCatching {
-        fast.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            if (r.isSuccessful) r.body?.bytes()?.takeIf { it.isNotEmpty() } else null
+    private fun broadcast(peers: List<String>, path: String, body: ByteArray) {
+        if (body.isEmpty()) return
+        for (u in peers) scope.launch {
+            try {
+                Graph.p2pClient.call("POST", "$u$path", body)
+                lastPeerFailure.remove(u)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logPeerFailure("broadcast $path", u, e)
+            }
         }
-    }.getOrNull()
+    }
 }

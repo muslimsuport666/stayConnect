@@ -51,7 +51,7 @@ object Graph {
     }
     val p2pClient by lazy { P2pClient() }
     val servers by lazy { ServerRegistry(p2pDao, p2pClient, settings) }
-    val notary by lazy { NotaryClient(app, p2pClient, settings, servers) { identity } }
+    val notary by lazy { NotaryClient(app, p2pClient, settings, servers, p2pDao) { identity } }
     val dist: com.stayconnect.app.p2p.DistService by lazy {
         com.stayconnect.app.p2p.DistService({ market }, notary, servers, p2pDao, { blocks }, p2pClient,
             com.stayconnect.app.p2p.LibraryIndex(p2pDao, blocks), settings) { identity }
@@ -107,6 +107,8 @@ object Graph {
         startNotaryEngine()
         runCatching { servers.chooseActiveIfNeeded() }
         runCatching { market.refreshLedger() }
+        runCatching { dist.update() }
+            .onFailure { AppLog.w("notary", "could not update administration state: ${it.message}") }
         runCatching { crawler.crawl() }
             .onFailure { AppLog.w("notary", "P2P sync after election failed: ${it.message}") }
     }

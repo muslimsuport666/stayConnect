@@ -91,6 +91,10 @@ class DistService(
     private fun vaultFor(groupBox: ByteArray, epoch: Int, v: Vault) = Envelope.wrapShare(v.encode(), groupBox, DistTx.info("SCVLT1", epoch))
 
     suspend fun createGroup() {
+        if (!notary.registered) {
+            notary.register()
+            market().refreshLedger()
+        }
         val st = update()?.state ?: error(str(R.string.s_fb5eea53))
         check(!st.hasGroup) { str(R.string.s_cd2127dc) }
         val my = identity()

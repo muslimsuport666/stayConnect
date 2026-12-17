@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SignalWifi0Bar
 import androidx.compose.material.icons.filled.SignalWifi4Bar
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.NetworkWifi1Bar
 import androidx.compose.material.icons.filled.NetworkWifi2Bar
 import androidx.compose.material.icons.filled.NetworkWifi3Bar
@@ -49,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +60,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.stayconnect.app.crypto.B64
+import com.stayconnect.app.data.NetworkRef
+import com.stayconnect.app.p2p.CatalogEntity
 import com.stayconnect.app.p2p.MarketState
 import com.stayconnect.app.wifi.CatalogRef
 import com.stayconnect.app.wifi.LocalRef
@@ -66,7 +70,16 @@ import com.stayconnect.app.wifi.NearbyMatch
 import com.stayconnect.app.wifi.NearbyMatcher
 import com.stayconnect.app.wifi.NearbyNetwork
 import com.stayconnect.app.wifi.WifiTools
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class NearbyScreenData(
+    val matches: List<NearbyMatch> = emptyList(),
+    val localsById: Map<Long, NetworkRef> = emptyMap(),
+    val catalogById: Map<String, CatalogEntity> = emptyMap(),
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,8 +89,10 @@ fun NearbyScreen(
     onOpenNetwork: (Long) -> Unit,
     onOpenCatalog: (String) -> Unit,
     onAdd: () -> Unit,
+    onBrowseCatalog: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val localRefs by vm.localRefs.collectAsStateWithLifecycle()
     val catalog by vm.catalog.collectAsStateWithLifecycle()
     val ledger by vm.ledger.collectAsStateWithLifecycle()
@@ -94,27 +109,34 @@ fun NearbyScreen(
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         granted = WifiTools.hasScanPermission(context)
     }
-    fun read() {
-        wifiOn = WifiTools.isWifiEnabled(context)
-        if (granted && wifiOn) {
+    suspend fun read() {
+        val result = withContext(Dispatchers.IO) {
+            val enabled = WifiTools.isWifiEnabled(context)
             // Все результаты и отдельно свежие: в списке — только те, что Wi-Fi видит сейчас.
-            val all = WifiTools.scanResults(context, maxAgeMs = 0L)
+            val all = if (granted && enabled) WifiTools.scanResults(context, maxAgeMs = 0L) else emptyList()
             val nowUs = android.os.SystemClock.elapsedRealtime() * 1000L
-            scan = all.filter { WifiTools.isFreshScanResult(it.seenAtUs, nowUs, WifiTools.SCAN_FRESH_MS) }
-            stale = all.isNotEmpty() && scan.isEmpty()
-            scannedAt = scan.maxOfOrNull { it.seenAtEpochMs() }?.takeIf { it > 0 } ?: System.currentTimeMillis()
+            val fresh = all.filter { WifiTools.isFreshScanResult(it.seenAtUs, nowUs, WifiTools.SCAN_FRESH_MS) }
+            Triple(enabled, all, fresh)
         }
+        wifiOn = result.first
+        scan = result.third
+        stale = result.second.isNotEmpty() && result.third.isEmpty()
+        scannedAt = result.third.maxOfOrNull { it.seenAtEpochMs() }?.takeIf { it > 0 } ?: System.currentTimeMillis()
     }
     fun rescan() {
         if (!granted) return
-        if (!WifiTools.requestScan(context)) vm.notify(str(R.string.s_3d5ae36b))
-        read()
+        scope.launch {
+            if (!withContext(Dispatchers.IO) { WifiTools.requestScan(context) }) vm.notify(str(R.string.s_3d5ae36b))
+            read()
+        }
     }
 
     // Результаты приходят широковещательно; плюс повторный запрос каждые 30 секунд, пока экран открыт.
     DisposableEffect(granted) {
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) = read()
+            override fun onReceive(c: Context, i: Intent) {
+                scope.launch { read() }
+            }
         }
         if (granted) ContextCompat.registerReceiver(
             context, receiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED,
@@ -125,15 +147,28 @@ fun NearbyScreen(
         if (!granted) return@LaunchedEffect
         read()
         while (true) {
-            WifiTools.requestScan(context)
+            withContext(Dispatchers.IO) { WifiTools.requestScan(context) }
             delay(30_000)
             read()
         }
     }
 
-    val locals = remember(localRefs) { localRefs.map { LocalRef(it.id, it.ssid, it.bssid) } }
-    val refs = remember(catalog) { catalog.map { CatalogRef(it.id, it.ssid, it.bssid) } }
-    val matches = remember(scan, locals, refs) { NearbyMatcher.match(scan, locals, refs) }
+    var screenData by remember { mutableStateOf(NearbyScreenData()) }
+    LaunchedEffect(scan, localRefs, catalog) {
+        screenData = withContext(Dispatchers.Default) {
+            val locals = localRefs.map { LocalRef(it.id, it.ssid, it.bssid) }
+            val refs = catalog.map { CatalogRef(it.id, it.ssid, it.bssid) }
+            val matches = NearbyMatcher.match(scan, locals, refs)
+            val localIds = matches.mapNotNull { it.local?.id }.toSet()
+            val catalogIds = matches.mapNotNull { it.catalog?.id }.toSet()
+            NearbyScreenData(
+                matches = matches,
+                localsById = localRefs.asSequence().filter { it.id in localIds }.associateBy { it.id },
+                catalogById = catalog.asSequence().filter { it.id in catalogIds }.associateBy { it.id },
+            )
+        }
+    }
+    val matches = screenData.matches
     val shown = if (onlyKnown) matches.filter { it.known } else matches
 
     VmEffects(vm, snackbar)
@@ -143,7 +178,10 @@ fun NearbyScreen(
             TopAppBar(
                 title = { Text(str(R.string.s_aaafe51f)) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, str(R.string.s_2b0b0225)) } },
-                actions = { if (granted) IconButton(onClick = ::rescan) { Icon(Icons.Default.Refresh, str(R.string.s_f9d5ef30)) } },
+                actions = {
+                    IconButton(onClick = onBrowseCatalog) { Icon(Icons.Default.Storefront, str(R.string.s_ad51225e)) }
+                    if (granted) IconButton(onClick = ::rescan) { Icon(Icons.Default.Refresh, str(R.string.s_f9d5ef30)) }
+                },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -190,14 +228,14 @@ fun NearbyScreen(
                     }
                     if (!stale && scan.isEmpty()) item { Text(str(R.string.s_56d97c2e), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     items(shown, key = { it.ssid.ifEmpty { it.best.bssid } }) { m ->
-                        val localNet = m.local?.let { ref -> localRefs.firstOrNull { it.id == ref.id } }
+                        val localNet = m.local?.let { ref -> screenData.localsById[ref.id] }
                         val ownerName = localNet?.let { n ->
                             when {
                                 n.owner == B64.enc(com.stayconnect.app.Graph.identity.signPub) -> str(R.string.s_038e6c16)
                                 else -> contacts.firstOrNull { it.signKey == n.owner }?.name?.let { str(R.string.s_2bb71fc6, it) } ?: str(R.string.s_92c5390d)
                             }
                         }
-                        val catalogEntry = m.catalog?.let { ref -> catalog.firstOrNull { it.id == ref.id } }
+                        val catalogEntry = m.catalog?.let { ref -> screenData.catalogById[ref.id] }
                         val state = catalogEntry?.let { ledger?.state(it.id) }
                         NearbyCard(
                             m = m,

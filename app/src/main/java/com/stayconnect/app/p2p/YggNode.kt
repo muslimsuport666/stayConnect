@@ -81,29 +81,30 @@ object YggNode {
     val address: String? get() = _status.value.address
     val log = ArrayDeque<String>()
 
-    fun forwardPort(ygg: String, remotePort: Int): Int =
-        forwards[forwardKey(ygg, remotePort)]?.localPort ?: allocateForwardPort(ygg, remotePort)
-
     suspend fun ensureForward(context: Context, ygg: String, remotePort: Int): Int {
         val key = forwardKey(ygg, remotePort)
-        val localPort = forwardPort(ygg, remotePort)
-        lock.withLock {
-            forwards.putIfAbsent(key, Forward(ygg, remotePort, localPort))
+        val localPort = lock.withLock {
+            val forward = forwards.getOrPut(key) {
+                Forward(ygg, remotePort, allocateForwardPort(ygg, remotePort))
+            }
             if (process?.isAlive == true && key !in activeForwardKeys) {
                 val oldProcess = process
-                stopLocked()
+                stopLocked(stopStorage = false)
                 withContext(Dispatchers.IO) {
                     if (!oldProcess!!.waitFor(5, TimeUnit.SECONDS)) {
                         oldProcess.destroyForcibly()
-                        oldProcess.waitFor(5, TimeUnit.SECONDS)
+                        if (!oldProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            error("Timed out stopping Yggdrasil before adding a port forward")
+                        }
                     }
                 }
                 start(context.applicationContext)
             } else if (process?.isAlive != true) {
                 start(context.applicationContext)
             }
+            forward.localPort
         }
-        awaitReady()
+        if (!awaitReady()) error(status.value.error ?: "Yggdrasil node did not become ready")
         return localPort
     }
 
@@ -164,7 +165,7 @@ object YggNode {
         val restarted = lock.withLock {
             val oldProcess = process
             if (oldProcess?.isAlive != true) return@withLock false
-            stopLocked()
+            stopLocked(stopStorage = false)
             withContext(Dispatchers.IO) {
                 if (!oldProcess.waitFor(5, TimeUnit.SECONDS)) {
                     oldProcess.destroyForcibly()
@@ -341,12 +342,12 @@ object YggNode {
         return ready
     }
 
-    private fun stopLocked() {
+    private fun stopLocked(stopStorage: Boolean = true) {
         if (process?.isAlive == true) AppLog.i(TAG, "stopping tcp_node")
         process?.destroy()
         process = null
         activeForwardKeys.clear()
-        StorageServer.stop()
+        if (stopStorage) StorageServer.stop()
         _status.value = Status()
         lastPeerSummary = null
         lastQualitySummary = null

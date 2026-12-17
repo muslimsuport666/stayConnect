@@ -37,6 +37,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             runCatching { Graph.market.refreshLedger() }
             runCatching { Graph.dist.update() }
             Graph.sync.syncNow().getOrThrow()
+            Graph.crawler.crawl()
             // Старые замеры чистим в фоне: пока приложение не открывают, таблица растёт сама.
             runCatching {
                 Graph.p2pDao.pruneSamples(System.currentTimeMillis() - DbMaintenance.KEEP_DAYS * 24L * 3600_000)

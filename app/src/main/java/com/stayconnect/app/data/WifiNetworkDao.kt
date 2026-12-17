@@ -14,16 +14,19 @@ data class NetworkRef(val id: Long, val ssid: String, val bssid: String, val own
 @Dao
 interface WifiNetworkDao {
 
-    /** Список сетей постранично: выборка растёт по мере прокрутки, а не вся база сразу. */
-    @Query("SELECT * FROM networks WHERE deleted = 0 ORDER BY ssid COLLATE NOCASE LIMIT :limit")
+    /** Список сетей порциями по запросу пользователя. */
+    @Query("SELECT * FROM networks WHERE deleted = 0 ORDER BY ssid COLLATE NOCASE, id LIMIT :limit")
     fun observeLimit(limit: Int): Flow<List<WifiNetwork>>
 
     /** Поиск делает сама база, а не загруженный список. */
     @Query(
         "SELECT * FROM networks WHERE deleted = 0 AND (ssid LIKE :q OR note LIKE :q OR bssid LIKE :q) " +
-            "ORDER BY ssid COLLATE NOCASE LIMIT :limit"
+            "ORDER BY ssid COLLATE NOCASE, id LIMIT :limit"
     )
     fun observeSearch(q: String, limit: Int): Flow<List<WifiNetwork>>
+
+    @Query("SELECT COUNT(*) FROM networks WHERE deleted = 0 AND (ssid LIKE :q OR note LIKE :q OR bssid LIKE :q)")
+    fun observeSearchCount(q: String): Flow<Int>
 
     /** Сколько живых сетей — чтобы знать, пора ли догружать страницы. */
     @Query("SELECT COUNT(*) FROM networks WHERE deleted = 0")

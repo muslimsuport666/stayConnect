@@ -89,8 +89,8 @@ class MainActivity : ComponentActivity() {
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
 private val tabs get() = listOf(
-    Tab("list", str(R.string.s_7a8fa9f8), Icons.Default.Wifi),
     Tab("catalog", str(R.string.s_ad51225e), Icons.Default.Storefront),
+    Tab("list", str(R.string.s_7a8fa9f8), Icons.Default.Wifi),
     Tab("map", str(R.string.s_69bf9f61), Icons.Default.Map),
     Tab("library", str(R.string.s_5a34e544), Icons.Default.PhotoLibrary),
     Tab("profile", str(R.string.s_a46c3723), Icons.Default.Person),
@@ -190,9 +190,14 @@ private fun AppRoot(shared: Intent?, onSharedHandled: () -> Unit) {
         },
     ) { padding ->
         // Переключение режима: начинаем с главного экрана выбранного режима.
-        LaunchedEffect(vm.simpleMode) {
+        LaunchedEffect(vm.simpleMode, route) {
             val target = if (vm.simpleMode) "simple" else "list"
-            if (nav.currentDestination?.route != target) nav.navigate(target) { popUpTo(0); launchSingleTop = true }
+            if (route != null && route != target) {
+                nav.navigate(target) {
+                    popUpTo(nav.graph.findStartDestination().id) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
         }
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
         NavHost(nav, startDestination = if (vm.simpleMode) "simple" else "list", modifier = Modifier.fillMaxSize()) {
@@ -227,13 +232,18 @@ private fun AppRoot(shared: Intent?, onSharedHandled: () -> Unit) {
                     onOpenNetwork = { nav.navigate("network/$it") },
                     onOpenCatalog = { nav.navigate("catalog/$it") },
                     onAdd = { nav.navigate("edit/0") },
+                    onBrowseCatalog = { nav.navigate("catalog") },
                 )
             }
             composable("map") {
                 MapScreen(vm)
             }
             composable("catalog") {
-                CatalogScreen(vm, onOpen = { nav.navigate("catalog/$it") }, onNearby = { nav.navigate("nearby") })
+                CatalogScreen(
+                    vm,
+                    onOpen = { nav.navigate("catalog/$it") },
+                    onNearby = { nav.navigate("nearby") },
+                )
             }
             composable("catalog/{rid}") { e ->
                 CatalogDetailScreen(
@@ -274,7 +284,9 @@ private fun AppRoot(shared: Intent?, onSharedHandled: () -> Unit) {
                     onBack = { nav.popBackStack() },
                     onSaved = { savedId ->
                         if (id > 0) nav.popBackStack()
-                        else nav.navigate("network/$savedId") { popUpTo("list") }
+                        else nav.navigate("network/$savedId") {
+                            popUpTo(nav.graph.findStartDestination().id)
+                        }
                     },
                 )
             }

@@ -44,4 +44,21 @@ class NearbyMatcherTest {
         assertEquals(2, m.size)
         assertEquals(5L, m.first().local?.id)
     }
+
+    @Test
+    fun keepsCatalogOrderForExactMatchesAndPrefersCompatibleNameRecords() {
+        val exactScan = listOf(ap("Home", "AA:BB:CC:DD:EE:01"), ap("Home", "AA:BB:CC:DD:EE:02"))
+        val exactCatalog = listOf(
+            CatalogRef("first", "Home", "AA:BB:CC:DD:EE:02"),
+            CatalogRef("second", "Home", "AA:BB:CC:DD:EE:01"),
+        )
+        assertEquals("first", NearbyMatcher.match(exactScan, emptyList(), exactCatalog).single().catalog?.id)
+
+        val nameScan = listOf(ap("Home", "AA:BB:CC:DD:EE:05"))
+        val nameCatalog = listOf(
+            CatalogRef("contradictory", "Home", "11:22:33:44:55:66"),
+            CatalogRef("no-bssid", "Home", ""),
+        )
+        assertEquals("no-bssid", NearbyMatcher.match(nameScan, emptyList(), nameCatalog).single().catalog?.id)
+    }
 }

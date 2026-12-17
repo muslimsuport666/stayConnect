@@ -317,6 +317,8 @@
     <string name="s_7a112053">Source</string>
     <string name="s_7a5a1557">OpenRouter key saved</string>
     <string name="s_7a8fa9f8">Networks</string>
+    <string name="networks_load_more">Load %1$d more</string>
+    <string name="networks_no_search_results">No networks match your search</string>
     <string name="s_7b57c161">Wi-Fi standards</string>
     <string name="s_7c05f7f1">\u0020· \"doesn\'t work\" reports: %1$s</string>
     <string name="s_7c079198">Nobody yet. Scan a friend\'s key QR code.</string>
