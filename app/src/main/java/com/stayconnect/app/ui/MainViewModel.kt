@@ -935,6 +935,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         say(str(R.string.s_7c88e361, n))
     }
 
+    fun refreshCatalogLedger() = inBackground("catalog-ledger", str(R.string.s_afbc1c90)) {
+        Graph.market.refreshLedger()
+    }
+
     fun addServer(url: String) = inBackground("server-$url", str(R.string.s_b5d61a9f)) {
         val s = Graph.servers.add(url)
         Graph.servers.chooseActiveIfNeeded()

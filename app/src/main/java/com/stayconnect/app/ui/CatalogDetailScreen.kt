@@ -63,6 +63,10 @@ fun CatalogDetailScreen(vm: MainViewModel, id: String, onBack: () -> Unit, onOpe
 
     VmEffects(vm, snackbar)
 
+    LaunchedEffect(id, entry?.id) {
+        if (entry != null && ledger?.state(id) == null) vm.refreshCatalogLedger()
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -110,6 +114,11 @@ fun CatalogDetailScreen(vm: MainViewModel, id: String, onBack: () -> Unit, onOpe
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${e.lat},${e.lon}?q=${e.lat},${e.lon}(${Uri.encode(e.ssid)})"))) }
                         }) { Icon(Icons.Default.Map, str(R.string.s_8eb31e99)) }
                     }
+                }
+            }
+            if (state == null) {
+                OutlinedButton(onClick = vm::refreshCatalogLedger, modifier = Modifier.fillMaxWidth()) {
+                    Text(str(R.string.catalog_refresh_ledger))
                 }
             }
             Text(

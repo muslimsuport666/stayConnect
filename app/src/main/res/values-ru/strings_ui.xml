@@ -791,6 +791,7 @@
     <string name="node_transit_off">\nТранзит: выключен — узел только подключается и отдаёт своё</string>
     <string name="node_transit_on">\nТранзит: включён — узел пересылает чужой трафик</string>
     <string name="logs_refresh">Обновить</string>
+    <string name="catalog_refresh_ledger">Обновить статус по журналу</string>
     <string name="logs_tab_log">Журнал</string>
     <string name="logs_tab_db">База данных</string>
     <string name="logs_filter_all">Все</string>

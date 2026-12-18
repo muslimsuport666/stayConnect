@@ -791,6 +791,7 @@
     <string name="node_transit_off">\nTransit: off — the node only connects and serves its own data</string>
     <string name="node_transit_on">\nTransit: on — the node relays traffic for other peers</string>
     <string name="logs_refresh">Refresh</string>
+    <string name="catalog_refresh_ledger">Refresh ledger status</string>
     <string name="logs_tab_log">Journal</string>
     <string name="logs_tab_db">Database</string>
     <string name="logs_filter_all">All</string>
