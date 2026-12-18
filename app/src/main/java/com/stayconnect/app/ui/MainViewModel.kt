@@ -819,7 +819,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val publishedCids = mutableListOf<String>()
             YggNode.use(context) {
                 step(str(R.string.s_a461be86))
-                Graph.notary.register()
+                val publishContext = Graph.market.preparePublishContext()
                 var lastProgressAt = 0L
                 for ((i, n) in list.withIndex()) {
                     val now = android.os.SystemClock.elapsedRealtime()
@@ -827,7 +827,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         lastProgressAt = now
                         step(str(R.string.s_e7371d17, i + 1, list.size, n.ssid))
                     }
-                    runCatching { Graph.market.publish(n, price, finish = false) }
+                    runCatching {
+                        Graph.market.publish(n, price, finish = false, preparedContext = publishContext)
+                    }
                         .onSuccess {
                             ok++
                             publishedCids += it.cid

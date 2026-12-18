@@ -105,26 +105,39 @@ class Market(
 
     data class PublishResult(val guardians: Int, val threshold: Int, val onlyServer: Boolean, val cid: String)
 
+    class PublishContext internal constructor(
+        internal val memberBox: ByteArray,
+        internal val candidates: List<Guardian>,
+        internal val serverKeys: Set<String>,
+        internal val peerPorts: Map<String, PeerEntity>,
+    )
+
+    /** Подготавливает узлы-хранители один раз, чтобы пакетная публикация не опрашивала их для каждой сети. */
+    suspend fun preparePublishContext(): PublishContext = YggNode.use(context) {
+        notary.register()
+        preparePublishContextInner()
+    }
+
     /** [finish] = false — отложить разноску блока и обновление журнала до отдельного шага вызывающего кода. */
-    suspend fun publish(network: WifiNetwork, price: Int, finish: Boolean = true): PublishResult = YggNode.use(context) {
+    suspend fun publish(
+        network: WifiNetwork,
+        price: Int,
+        finish: Boolean = true,
+        preparedContext: PublishContext? = null,
+    ): PublishResult = YggNode.use(context) {
         DbProgress.begin(KEY, str(R.string.dbstate_task_publish))
         try {
-            publishInner(network, price, finish)
+            require(network.owner == B64.enc(identity().signPub)) { str(R.string.s_aa7316be) }
+            if (preparedContext == null) notary.register()
+            publishInner(network, price, finish, preparedContext ?: preparePublishContextInner())
         } finally {
             DbProgress.finish(KEY)
         }
     }
 
-    private suspend fun publishInner(network: WifiNetwork, price: Int, finish: Boolean): PublishResult {
-        require(network.owner == B64.enc(identity().signPub)) { str(R.string.s_aa7316be) }
-        notary.register()
-        val me = identity()
-        val key = B64.dec(network.dataKey ?: error(str(R.string.s_35b75e64)))
-        val recordId = uuidBytes(network.uuid)
-
-        // Общий ключ участника (последняя эпоха): если есть — запись открывается офлайн, хранители не нужны.
+    private suspend fun preparePublishContextInner(): PublishContext {
         val memberBox = memberBox()
-
+        val me = identity()
         // Хранители — только запасной путь, когда общего ключа участника ещё нет.
         val candidates = mutableListOf<Guardian>()
         var serverKeys = emptySet<String>()
@@ -174,20 +187,43 @@ class Market(
             if (candidates.isEmpty()) error(str(R.string.s_2f9498f8))
         }
 
+        return PublishContext(
+            memberBox = memberBox,
+            candidates = candidates,
+            serverKeys = serverKeys,
+            peerPorts = dao.peers().associateBy { it.signKey },
+        )
+    }
+
+    private suspend fun publishInner(
+        network: WifiNetwork,
+        price: Int,
+        finish: Boolean,
+        context: PublishContext,
+    ): PublishResult {
+        val me = identity()
+        val key = B64.dec(network.dataKey ?: error(str(R.string.s_35b75e64)))
+        val recordId = uuidBytes(network.uuid)
+        val memberBox = context.memberBox
+        val candidates = context.candidates
+        val serverKeys = context.serverKeys
+
         val n = candidates.size
         val k = if (n >= 3) n / 2 + 1 else n
         val placed = if (candidates.isEmpty()) emptyList() else {
             val shares = Shamir.split(key, n, k)
-            val peers = dao.peers().associateBy { it.signKey }
-            coroutineScope {
+            val successful = coroutineScope {
                 candidates.mapIndexed { i, g ->
                     async {
                         val index = i + 1
                         val blob = ShareBlob.build(me, recordId, index, k, shares.getValue(index), g.box)
-                        runCatching { client.putShare(guardianBase(g, peers), blob.raw) }.map { g.copy(index = index) }.getOrNull()
+                        runCatching { client.putShare(guardianBase(g, context.peerPorts), blob.raw) }
+                            .map { g.copy(index = index) }.getOrNull()
                     }
                 }.awaitAll().filterNotNull()
-            }.also { if (it.size < k) error(str(R.string.s_face2a6c, it.size, n, k)) }
+            }
+            if (successful.size < k) error(str(R.string.s_face2a6c, successful.size, n, k))
+            successful
         }
 
         require(network.bssid.isNotBlank()) { str(R.string.csv_nothing, 0) }
