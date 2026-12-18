@@ -280,9 +280,3 @@ On pushes to `main`, GitHub Actions `.github/workflows/release.yml` can build:
 The workflow creates a GitHub release named `stayConnect 7.7.<run-number>` with a tag such as `main-<run-number>-<attempt>`.
 
 For reproducible Android updates, keep and protect the original release keystore.
-
-## License
-
-stayConnect source is licensed under MPL-2.0; see [LICENSE](./LICENSE). The release publishes
-the pinned Yggdrasil-lite source archive, local SOCKS patch, license text, and source provenance
-alongside the Android APK and Linux binaries.
