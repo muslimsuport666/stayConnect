@@ -178,6 +178,7 @@ Important `scserver` environment variables:
 | `SC_CLUSTER_SERVERS` | Additional URLs to advertise |
 | `SC_YGG_ADDR` | External Yggdrasil IPv6 address when using `SC_YGG_NODE=off` |
 | `SC_YGG_NODE` | Set to `off` to manage `tcp_node` externally |
+| `SC_YGG_PEERS` | Manual comma-separated Ygg TCP peers (used instead of public peer list) |
 | `SC_SOCKS` | SOCKS5 proxy address for P2P traffic |
 | `SC_SYNC_INTERVAL_SECS` | P2P synchronization interval |
 | `SC_MAX_BLOCKS` | Maximum P2P block-store size |

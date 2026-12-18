@@ -9,7 +9,7 @@
 //!   /p2p/v1/*              — совместимое с Android файловое P2P-хранилище
 //!
 //! Переменные окружения: SC_PORT (8090), SC_DATA, SC_ADMIN, SC_QUORUM_BOOTSTRAP,
-//! SC_YGG_ADDR, SC_YGG_NODE, SC_YGG_TARGET, SC_PUBLIC_PORT, SC_SOCKS, SC_BOOTSTRAP.
+//! SC_YGG_ADDR, SC_YGG_NODE, SC_YGG_TARGET, SC_YGG_PEERS, SC_PUBLIC_PORT, SC_SOCKS, SC_BOOTSTRAP.
 //! Команды консоли: help, status, peers, raft-add, raft-promote, logs [1..500], quit.
 //! Не входит: аппаратная аттестация.
 
@@ -101,6 +101,72 @@ fn read_env_bool(name: &str, default: bool) -> Result<bool, Box<dyn std::error::
     }
 }
 
+fn parse_ygg_peer_uris(value: &str) -> Result<Vec<String>, String> {
+    let mut peers = Vec::new();
+    for peer in value
+        .split(',')
+        .map(str::trim)
+        .filter(|peer| !peer.is_empty())
+    {
+        let endpoint = peer
+            .strip_prefix("tcp://")
+            .ok_or_else(|| format!("invalid Ygg peer {peer:?}: expected tcp://host:port"))?;
+        if endpoint.contains(['/', '?', '#', '@']) {
+            return Err(format!(
+                "invalid Ygg peer {peer:?}: expected a plain TCP address"
+            ));
+        }
+        let (host, port) = endpoint
+            .rsplit_once(':')
+            .ok_or_else(|| format!("invalid Ygg peer {peer:?}: missing port"))?;
+        let port = port
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port > 0)
+            .ok_or_else(|| format!("invalid Ygg peer {peer:?}: port must be 1..65535"))?;
+        let host = if let Some(host) = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+        {
+            host.parse::<Ipv6Addr>()
+                .map_err(|_| format!("invalid Ygg peer {peer:?}: bad IPv6 address"))?;
+            format!("[{host}]")
+        } else {
+            if host.is_empty()
+                || host.contains(':')
+                || !host
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
+            {
+                return Err(format!("invalid Ygg peer {peer:?}: bad host"));
+            }
+            host.to_owned()
+        };
+        let normalized = format!("tcp://{host}:{port}");
+        if !peers.contains(&normalized) {
+            peers.push(normalized);
+        }
+    }
+    Ok(peers)
+}
+
+fn write_ygg_peer_file(
+    data_dir: &Path,
+    peers: &[String],
+) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
+    if peers.is_empty() {
+        return Ok(None);
+    }
+    let mut manual_peers = serde_json::Map::new();
+    for peer in peers {
+        manual_peers.insert(peer.clone(), serde_json::json!({"up": true}));
+    }
+    let contents = serde_json::json!({"stayConnect-manual-peers": manual_peers});
+    let path = data_dir.join("ygg-manual-peers.json");
+    std::fs::write(&path, serde_json::to_vec(&contents)?)?;
+    Ok(Some(path))
+}
+
 fn configured_socks() -> Result<Option<SocketAddr>, Box<dyn std::error::Error>> {
     match std::env::var("SC_SOCKS") {
         Ok(value) if value.eq_ignore_ascii_case("none") || value.is_empty() => Ok(None),
@@ -152,6 +218,9 @@ fn start_ygg_node(
     if !(1..=32).contains(&target) {
         return Err("SC_YGG_TARGET must be between 1 and 32".into());
     }
+    let manual_peers = parse_ygg_peer_uris(&std::env::var("SC_YGG_PEERS").unwrap_or_default())
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    let peer_file = write_ygg_peer_file(data_dir, &manual_peers)?;
 
     let key_path = data_dir.join("ygg.key");
     let mut command = Command::new(&path);
@@ -166,6 +235,13 @@ fn start_ygg_node(
         .arg(public_port.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(peer_file) = peer_file {
+        command.arg("--peers").arg(peer_file);
+        log_line(format!(
+            "Ygg: configured {} manual peer(s)",
+            manual_peers.len()
+        ));
+    }
     if let Some(socks) = socks {
         command.arg("--socks").arg(socks.to_string());
     }
@@ -1525,7 +1601,10 @@ fn p2p_request(
 
 #[cfg(test)]
 mod tests {
-    use super::{now_ms, read_http_line, read_ledger, rewrite_ledger, sync_concurrency};
+    use super::{
+        now_ms, parse_ygg_peer_uris, read_http_line, read_ledger, rewrite_ledger, sync_concurrency,
+        write_ygg_peer_file,
+    };
     use std::io::{Cursor, ErrorKind};
     use std::path::PathBuf;
 
@@ -1543,6 +1622,31 @@ mod tests {
         assert_eq!(sync_concurrency(4, Some(300)), 1);
         assert_eq!(sync_concurrency(2, Some(50)), 2);
         assert_eq!(sync_concurrency(4, Some(80)), 4);
+    }
+
+    #[test]
+    fn parses_and_writes_manual_ygg_peers() {
+        let peers = parse_ygg_peer_uris(
+            " tcp://192.168.1.198:148, tcp://192.168.1.198:148, tcp://[2001:db8::1]:1514 ",
+        )
+        .unwrap();
+        assert_eq!(
+            peers,
+            vec!["tcp://192.168.1.198:148", "tcp://[2001:db8::1]:1514"]
+        );
+        assert!(parse_ygg_peer_uris("tcp://192.168.1.198:0").is_err());
+        assert!(parse_ygg_peer_uris("http://192.168.1.198:148").is_err());
+
+        let dir = temp_path();
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = write_ygg_peer_file(&dir, &peers).unwrap().unwrap();
+        let contents: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            contents["stayConnect-manual-peers"]["tcp://192.168.1.198:148"]["up"],
+            true
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
