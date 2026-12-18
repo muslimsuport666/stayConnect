@@ -28,6 +28,7 @@ object AppLog {
     const val LIMIT = 1000
 
     private val _entries = mutableStateListOf<LogEntry>()
+    private val entriesLock = Any()
 
     /**
      * Одинаковое сообщение подряд (тот же уровень, источник и текст) не пишем: фоновое обновление
@@ -53,9 +54,11 @@ object AppLog {
             }
         }
         val entry = LogEntry(now, level, tag, message)
-        Snapshot.withMutableSnapshot {
-            _entries.add(entry)
-            while (_entries.size > LIMIT) _entries.removeAt(0)
+        synchronized(entriesLock) {
+            Snapshot.withMutableSnapshot {
+                _entries.add(entry)
+                while (_entries.size > LIMIT) _entries.removeAt(0)
+            }
         }
         when (level) {
             LogLevel.DEBUG -> android.util.Log.d("sc/" + tag, message)
@@ -71,7 +74,9 @@ object AppLog {
     fun e(tag: String, message: String) = log(LogLevel.ERROR, tag, message)
 
     fun clear() {
-        Snapshot.withMutableSnapshot { _entries.clear() }
+        synchronized(entriesLock) {
+            Snapshot.withMutableSnapshot { _entries.clear() }
+        }
     }
 
     /** Журнал текстом — для файла и «Поделиться». */

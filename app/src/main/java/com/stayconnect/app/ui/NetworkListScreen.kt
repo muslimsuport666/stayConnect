@@ -126,7 +126,9 @@ fun NetworkListScreen(
             TopAppBar(
                 title = { Text("stayConnect") },
                 actions = {
-                    IconButton(onClick = onBulkPublish) { Icon(Icons.Default.CloudUpload, contentDescription = str(R.string.s_ec3eb6cb)) }
+                    if (vm.isAdmin) {
+                        IconButton(onClick = onBulkPublish) { Icon(Icons.Default.CloudUpload, contentDescription = str(R.string.s_ec3eb6cb)) }
+                    }
                     IconButton(onClick = onNearby) { Icon(Icons.Default.WifiFind, contentDescription = str(R.string.s_aaafe51f)) }
                     IconButton(onClick = { scanLauncher.launch(scanOptions(str(R.string.s_b9f46f2f))) }) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = str(R.string.s_1bab14ca))

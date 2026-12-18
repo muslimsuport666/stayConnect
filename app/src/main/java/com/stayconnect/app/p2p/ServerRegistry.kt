@@ -19,7 +19,10 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
     fun observe(): Flow<List<ServerEntity>> = dao.observeServers()
 
     suspend fun ensureSeeded() {
-        BOOTSTRAP.forEach { dao.insertServer(ServerEntity(normalize(it), null, SOURCE_DEFAULT)) }
+        BOOTSTRAP.forEachIndexed { index, url ->
+            val source = if (index == 0) SOURCE_PRIMARY else SOURCE_DEFAULT
+            dao.insertServer(ServerEntity(normalize(url), null, source))
+        }
     }
 
     fun normalize(url: String): String = normalizeUrl(url)
@@ -41,7 +44,12 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
 
     /** Все серверы — один общий пул. Серверы не создают отдельные сети баллов. */
     suspend fun activeServers(): List<String> {
-        val urls = unifiedServerCandidates(dao.servers()).sortedWith(compareBy<ServerEntity> { !it.online }.thenBy { it.failures }.thenBy { if (it.rttMs > 0) it.rttMs else Int.MAX_VALUE })
+        val urls = unifiedServerCandidates(dao.servers()).sortedWith(
+            compareBy<ServerEntity> { it.source != SOURCE_PRIMARY || !it.online }
+                .thenBy { !it.online }
+                .thenBy { it.failures }
+                .thenBy { if (it.rttMs > 0) it.rttMs else Int.MAX_VALUE }
+        )
             .map { it.url }
         settings.serverUrl = urls.firstOrNull().orEmpty()
         return urls
@@ -160,6 +168,7 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
         private const val TAG = "ServerRegistry"
         const val FLAG_NOTARY = 2
         const val SOURCE_DEFAULT = "default"
+        const val SOURCE_PRIMARY = "primary"
         const val SOURCE_MANUAL = "manual"
         const val SOURCE_CLUSTER = "cluster"
         const val SOURCE_FOUND = "found"
@@ -168,6 +177,9 @@ class ServerRegistry(private val dao: P2pDao, private val client: P2pClient, pri
         const val DEAD_RETRY_MS = 5 * 60_000L
 
         /** Встроенный стартовый список: с него новый телефон входит в сеть без настройки. */
-        val BOOTSTRAP = listOf("http://[200:7fb3:b0f5:93e:c854:de56:ae41:df58]:8080")
+        val BOOTSTRAP = listOf(
+            "http://[200:dbe:4236:634d:a1d1:c770:decd:c74b]:7700",
+            "http://[200:7fb3:b0f5:93e:c854:de56:ae41:df58]:8080",
+        )
     }
 }

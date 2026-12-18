@@ -66,9 +66,7 @@ class Repository(
     }
 
     /** Детерминированный id записи привязан к владельцу, MAC и имени. */
-    private fun netUuid(bssid: String, ssid: String): String =
-        com.stayconnect.app.p2p.uuidFromBytes(
-            com.stayconnect.app.crypto.sha256(("SCNET2|$me|${bssid.uppercase()}|$ssid").toByteArray()).copyOf(16))
+    private fun netUuid(bssid: String, ssid: String): String = networkUuid(me, bssid, ssid)
 
     suspend fun delete(network: WifiNetwork) {
         if (network.owner != me) return
@@ -121,12 +119,13 @@ class Repository(
         db.withTransaction {
             for (batch in rows.chunked(500)) {
                 for (row in batch) {
-                    val uuid = if (row.bssid.isNotBlank()) netUuid(row.bssid, row.ssid) else null
-                    val existing = if (uuid != null) {
-                        dao.getByUuid(uuid)?.takeIf { it.owner == me } ?: dao.findByBssidSsid(me, row.bssid, row.ssid)
-                    } else {
-                        dao.findSame(me, row.ssid, row.password)
-                    }
+                    val uuid = netUuid(row.bssid, row.ssid)
+                    val existing = dao.getByUuid(uuid)?.takeIf { it.owner == me }
+                        ?: if (row.bssid.isNotBlank()) {
+                            dao.findByBssidSsid(me, row.bssid, row.ssid)
+                        } else {
+                            dao.findSame(me, row.ssid, row.password)
+                        }
                     val security = if (row.password.isBlank()) WifiSecurity.OPEN else WifiSecurity.WPA
                     if (existing != null) {
                         if (existing.password == row.password && existing.security == security) {
@@ -142,7 +141,7 @@ class Repository(
                         }
                     } else {
                         dao.upsert(WifiNetwork(
-                            uuid = uuid ?: "",
+                            uuid = uuid,
                             ssid = row.ssid,
                             password = row.password,
                             security = security,
@@ -178,3 +177,8 @@ class Repository(
     suspend fun addContact(contact: Contact) = db.contacts().upsert(contact)
     suspend fun deleteContact(contact: Contact) = db.contacts().delete(contact)
 }
+
+internal fun networkUuid(owner: String, bssid: String, ssid: String): String =
+    com.stayconnect.app.p2p.uuidFromBytes(
+        com.stayconnect.app.crypto.sha256("SCNET2|$owner|${bssid.uppercase()}|$ssid".toByteArray()).copyOf(16),
+    )

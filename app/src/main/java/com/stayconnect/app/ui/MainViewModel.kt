@@ -84,6 +84,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val networkCount: StateFlow<Int> = repo.observeCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
+    /** Сколько опубликованных сетей есть в локальной базе каталога. */
+    val catalogCount: StateFlow<Int> = Graph.p2pDao.observeCatalogCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val matchingNetworkCount: StateFlow<Int> = searchQuery
         .flatMapLatest { query -> if (query == null) repo.observeCount() else repo.observeSearchCount(query) }
@@ -157,7 +161,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 AppLog.i("task", "$label ${str(R.string.log_task_start)}")
                 // Тяжёлое — вне главного потока: сеть, крипто и запись блоков на диск идут долго
                 // и не должны замораживать интерфейс.
-                withContext(Dispatchers.IO) { block { t.label = it; AppLog.d("task", it) } }
+                withContext(Dispatchers.IO) {
+                    block { message ->
+                        AppLog.d("task", message)
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (t in bgTasks) t.label = message
+                        }
+                    }
+                }
                 AppLog.i("task", "$label ${str(R.string.log_task_done)}")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -797,36 +808,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Быстрая публикация: несколько сетей по одной цене, по очереди, в фоне. */
-    fun publishMany(list: List<WifiNetwork>, price: Int) = inBackground("publish-many", str(R.string.s_25dc5ce5, list.size)) { step ->
-        var ok = 0
-        val failed = mutableListOf<String>()
-        YggNode.use(context) {
-            step(str(R.string.s_a461be86))
-            Graph.notary.register()
-            for ((i, n) in list.withIndex()) {
-                step(str(R.string.s_e7371d17, i + 1, list.size, n.ssid))
-                runCatching { Graph.market.publish(n, price, finish = false) }
-                    .onSuccess { ok++ }
-                    .onFailure {
-                        android.util.Log.w("StayConnect", "publish ${n.ssid}: ${it.message}", it)
-                        failed += it.message ?: it.javaClass.simpleName
-                    }
-                // Первые три подряд не прошли — дальше, скорее всего, то же самое (нет хранителей, нет сервера).
-                if (ok == 0 && failed.size >= 3) break
-            }
-            if (ok > 0) {
-                step(str(R.string.s_4a58ad33))
-                runCatching { Graph.market.replicate() }
-                runCatching { Graph.market.refreshLedger() }
-            }
+    fun publishMany(list: List<WifiNetwork>, price: Int) {
+        if (!isAdmin) {
+            say(str(R.string.fast_publish_admin_only))
+            return
         }
-        say(
-            when {
-                failed.isEmpty() -> str(R.string.s_09339ca9, ok, price)
-                ok == 0 -> str(R.string.s_bed2634f, failed.first())
-                else -> str(R.string.s_94bf025e, ok, failed.size, failed.first())
+        inBackground("publish-many", str(R.string.s_25dc5ce5, list.size)) { step ->
+            var ok = 0
+            val failed = mutableListOf<String>()
+            val publishedCids = mutableListOf<String>()
+            YggNode.use(context) {
+                step(str(R.string.s_a461be86))
+                Graph.notary.register()
+                var lastProgressAt = 0L
+                for ((i, n) in list.withIndex()) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (i == 0 || i == list.lastIndex || now - lastProgressAt >= 1_000L) {
+                        lastProgressAt = now
+                        step(str(R.string.s_e7371d17, i + 1, list.size, n.ssid))
+                    }
+                    runCatching { Graph.market.publish(n, price, finish = false) }
+                        .onSuccess {
+                            ok++
+                            publishedCids += it.cid
+                        }
+                        .onFailure {
+                            android.util.Log.w("StayConnect", "publish ${n.ssid}: ${it.message}", it)
+                            failed += it.message ?: it.javaClass.simpleName
+                        }
+                    // Первые три подряд не прошли — дальше, скорее всего, то же самое (нет хранителей, нет сервера).
+                    if (ok == 0 && failed.size >= 3) break
+                }
+                if (publishedCids.isNotEmpty()) {
+                    step(str(R.string.fast_publish_replicating))
+                    Graph.market.replicatePublished(publishedCids)
+                    runCatching { Graph.market.refreshLedger() }
+                }
             }
-        )
+            say(
+                when {
+                    failed.isEmpty() -> str(R.string.s_09339ca9, ok, price)
+                    ok == 0 -> str(R.string.s_bed2634f, failed.first())
+                    else -> str(R.string.s_94bf025e, ok, failed.size, failed.first())
+                }
+            )
+        }
     }
 
     fun verify(recordId: String) = task(str(R.string.s_8378e09e)) {

@@ -3,6 +3,7 @@ package com.stayconnect.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.Executors
 
 class LogsTest {
     @Test
@@ -23,6 +24,24 @@ class LogsTest {
         assertTrue(text.contains("WRN sync: предупреждение"))
         assertTrue(text.contains("ERR db: ошибка"))
         AppLog.clear()
+    }
+
+    @Test
+    fun concurrentWritersDoNotConflictWhileAppending() {
+        AppLog.clear()
+        val executor = Executors.newFixedThreadPool(8)
+        try {
+            val tasks = (0 until 8).map { worker ->
+                executor.submit {
+                    repeat(200) { index -> AppLog.i("worker-$worker", "event-$index") }
+                }
+            }
+            tasks.forEach { it.get() }
+            assertEquals(AppLog.LIMIT, AppLog.entries.size)
+        } finally {
+            executor.shutdownNow()
+            AppLog.clear()
+        }
     }
 
     @Test

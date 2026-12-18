@@ -11,7 +11,7 @@
 //! Переменные окружения: SC_PORT (8090), SC_DATA, SC_ADMIN, SC_QUORUM_BOOTSTRAP,
 //! SC_YGG_ADDR, SC_YGG_NODE, SC_YGG_TARGET, SC_PUBLIC_PORT, SC_SOCKS, SC_BOOTSTRAP.
 //! Команды консоли: help, status, peers, raft-add, raft-promote, logs [1..500], quit.
-//! Не входит: аппаратная аттестация и библиотека долей /share, /release.
+//! Не входит: аппаратная аттестация.
 
 #[path = "scserver/p2p.rs"]
 mod p2p;
@@ -740,6 +740,16 @@ fn route(
             Err(e) => resp(400, e.into_bytes()),
         };
     }
+    if path == "/p2p/v1/share" && method == "PUT" {
+        return match store.lock().unwrap().p2p.store_share(body) {
+            Ok(()) => resp(204, Vec::new()),
+            Err(error) if error == "share capacity reached" => resp(507, error.into_bytes()),
+            Err(error) => resp(400, error.into_bytes()),
+        };
+    }
+    if path == "/p2p/v1/release" && method == "POST" {
+        return release_share(body, store);
+    }
     if path.starts_with("/p2p/v1/block/") && method == "GET" {
         let cid = path.trim_start_matches("/p2p/v1/block/");
         let bytes = sccore::binfmt::from_hex(cid);
@@ -818,6 +828,94 @@ fn route(
     }
 }
 
+fn release_share(body: &[u8], store: &Mutex<Store>) -> Resp {
+    let mut request = Reader::new(body);
+    let receipt = match request.bytes(8192) {
+        Ok(receipt) => receipt,
+        Err(error) => return resp(400, error.0.into_bytes()),
+    };
+    let index = match request.u8() {
+        Ok(index) => index,
+        Err(error) => return resp(400, error.0.into_bytes()),
+    };
+    let timestamp = match request.u64() {
+        Ok(timestamp) => timestamp,
+        Err(error) => return resp(400, error.0.into_bytes()),
+    };
+    let signature = match request.fixed(64) {
+        Ok(signature) => signature,
+        Err(error) => return resp(400, error.0.into_bytes()),
+    };
+    if let Err(error) = request.done() {
+        return resp(400, error.0.into_bytes());
+    }
+
+    let entry = match sccore::wire::parse_entry(&receipt) {
+        Ok(entry) => entry,
+        Err(error) => return resp(400, error.0.into_bytes()),
+    };
+    let now = now_ms();
+    if now.abs_diff(timestamp) > 10 * 60_000 {
+        return resp(403, b"stale request".to_vec());
+    }
+
+    let s = store.lock().unwrap();
+    let notary_pub = sccore::crypto::ed_pub(&s.seed);
+    if !entry.notary_valid(&notary_pub) {
+        return resp(403, b"receipt is not signed by this notary".to_vec());
+    }
+    if !matches!(
+        entry.ty,
+        sccore::wire::tx::TICKET | sccore::wire::tx::PURCHASE | sccore::wire::tx::NEARBY
+    ) {
+        return resp(403, b"receipt does not grant key access".to_vec());
+    }
+    if matches!(
+        entry.ty,
+        sccore::wire::tx::TICKET | sccore::wire::tx::NEARBY
+    ) && now.saturating_sub(entry.ts) > 90 * 60_000
+    {
+        return resp(403, b"ticket expired".to_vec());
+    }
+
+    let mut access = Reader::new(&entry.body);
+    let record_id: [u8; 16] = match access.fixed(16) {
+        Ok(bytes) => bytes.try_into().unwrap(),
+        Err(error) => return resp(400, error.0.into_bytes()),
+    };
+    let buyer_box: [u8; 32] = match access.fixed(32) {
+        Ok(bytes) => bytes.try_into().unwrap(),
+        Err(error) => return resp(400, error.0.into_bytes()),
+    };
+    let owner: [u8; 32] = match access.fixed(32) {
+        Ok(bytes) => bytes.try_into().unwrap(),
+        Err(error) => return resp(400, error.0.into_bytes()),
+    };
+    if let Err(error) = access.bytes(64).and_then(|_| access.done()) {
+        return resp(400, error.0.into_bytes());
+    }
+
+    let mut message = Writer::new();
+    message
+        .fixed(b"SCREL1")
+        .bytes(&receipt)
+        .u8(index)
+        .u64(timestamp);
+    if !sccore::crypto::ed_verify(&entry.actor, &message.into_vec(), &signature) {
+        return resp(403, b"bad signature".to_vec());
+    }
+
+    let index = match u8::try_from(index) {
+        Ok(index) => index,
+        Err(_) => return resp(400, b"bad share index".to_vec()),
+    };
+    match s.p2p.release_share(&record_id, &owner, index, &buyer_box) {
+        Ok(Some(wrapped)) => resp(200, wrapped),
+        Ok(None) => resp(404, Vec::new()),
+        Err(error) => resp(500, error.into_bytes()),
+    }
+}
+
 fn submit_transaction(body: &[u8], store: &Mutex<Store>) -> Resp {
     let (leader_id, local_id, leader_address, socks) = {
         let s = store.lock().unwrap();
@@ -892,8 +990,10 @@ fn server_urls(store: &Store) -> Vec<String> {
             .into_values()
             .map(|node| format!("http://{}", raft::public_address(&node.addr))),
     );
+    urls.extend(store.p2p.notary_urls());
     urls.sort();
     urls.dedup();
+    urls.truncate(32);
     urls
 }
 

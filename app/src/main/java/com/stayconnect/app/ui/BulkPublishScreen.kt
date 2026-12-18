@@ -64,7 +64,26 @@ private fun stateOf(n: WifiNetwork, p: PublishedEntity?): PubState = when {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BulkPublishScreen(vm: MainViewModel, onBack: () -> Unit) {
+    if (!vm.isAdmin) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(str(R.string.s_ec3eb6cb)) },
+                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, str(R.string.s_2b0b0225)) } },
+                )
+            },
+        ) { padding ->
+            Text(
+                str(R.string.fast_publish_admin_only),
+                Modifier.padding(padding).padding(24.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+
     val networks by vm.ownedNetworks.collectAsStateWithLifecycle()
+    val localCount by vm.networkCount.collectAsStateWithLifecycle()
     val published by vm.publishedAll.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val maxPrice = vm.notaryInfo?.maxPrice?.toInt() ?: 20
@@ -77,12 +96,15 @@ fun BulkPublishScreen(vm: MainViewModel, onBack: () -> Unit) {
     VmEffects(vm, snackbar)
 
     val byUuid = remember(published) { published.associateBy { it.uuid } }
+    val owned = remember(networks) { networks.filter { it.owner == vm.me } }
     val mine = remember(networks, byUuid) {
-        (networks ?: emptyList())
-            .filter { it.owner == vm.me && it.dataKey != null && it.bssid.isNotBlank() }
+        owned
+            .filter { !it.dataKey.isNullOrBlank() && it.bssid.isNotBlank() }
             .map { it to stateOf(it, byUuid[it.uuid]) }
             .sortedBy { it.second.ordinal }
     }
+    val missingBssid = owned.count { it.bssid.isBlank() }
+    val missingDataKey = owned.count { it.dataKey.isNullOrBlank() }
     val pending = mine.filter { it.second != PubState.PUBLISHED }
     val visible = if (showPublished) mine else pending
     val sel = selected ?: pending.map { it.first.id }.toSet()
@@ -121,6 +143,28 @@ fun BulkPublishScreen(vm: MainViewModel, onBack: () -> Unit) {
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())) {
             item {
+                Text(
+                    str(R.string.bulk_publish_counts, localCount, owned.size, mine.size),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (missingBssid > 0) {
+                    Text(
+                        str(R.string.bulk_publish_missing_bssid, missingBssid),
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (missingDataKey > 0) {
+                    Text(
+                        str(R.string.bulk_publish_missing_key, missingDataKey),
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -142,7 +186,11 @@ fun BulkPublishScreen(vm: MainViewModel, onBack: () -> Unit) {
             }
             if (visible.isEmpty()) item {
                 Text(
-                    if (mine.isEmpty()) str(R.string.s_38210da6) else str(R.string.s_ef0ff152),
+                    when {
+                        owned.isEmpty() -> str(R.string.s_38210da6)
+                        mine.isEmpty() -> str(R.string.bulk_publish_no_eligible)
+                        else -> str(R.string.s_ef0ff152)
+                    },
                     Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

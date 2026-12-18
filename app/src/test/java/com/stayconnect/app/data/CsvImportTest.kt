@@ -2,6 +2,7 @@ package com.stayconnect.app.data
 
 import java.nio.charset.Charset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -11,6 +12,17 @@ private val tab = Char(9).toString()
 private val bom = Char(0xFEFF).toString()
 
 class CsvImportTest {
+    @Test
+    fun networksWithoutMacHaveStableDistinctDatabaseIds() {
+        val first = networkUuid("owner", "", "Home")
+        val duplicate = networkUuid("owner", "", "Home")
+        val second = networkUuid("owner", "", "Cafe")
+
+        assertTrue(first.isNotBlank())
+        assertEquals(first, duplicate)
+        assertNotEquals(first, second)
+    }
+
     @Test
     fun readsHeaderWithEnglishNames() {
         val r = CsvImport.parse(

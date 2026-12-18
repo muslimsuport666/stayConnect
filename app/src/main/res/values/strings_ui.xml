@@ -161,6 +161,10 @@
     <string name="s_372fdad4">Turn on Wi-Fi</string>
     <string name="s_3741fb66">\u0020· updated %1$s</string>
     <string name="s_38210da6">No networks of your own to publish</string>
+    <string name="bulk_publish_counts">Local database: %1$d networks · yours: %2$d · eligible to publish: %3$d</string>
+    <string name="bulk_publish_missing_bssid">%1$d of your networks have no BSSID (MAC); add it in the network details to publish them.</string>
+    <string name="bulk_publish_missing_key">%1$d of your networks have no encryption key; save them again before publishing.</string>
+    <string name="bulk_publish_no_eligible">Your networks are missing a BSSID or encryption key required for publication.</string>
     <string name="s_393c62f4">2.4 GHz</string>
     <string name="s_39fefceb">\u0020· free: may store data</string>
     <string name="s_3a63d4bc">Add server</string>
@@ -620,6 +624,8 @@
     <string name="s_eb785c3c">The old password works — no need to change it</string>
     <string name="s_ebb909bc">On-phone filter</string>
     <string name="s_ec3eb6cb">Quick publish</string>
+    <string name="fast_publish_admin_only">Fast bulk publishing is available only to network administrators.</string>
+    <string name="fast_publish_replicating">Sending published networks to the network…</string>
     <string name="s_ed2bbfbc">Delete</string>
     <string name="s_ed38ca61">Open photo</string>
     <string name="s_ed463f23">Received</string>

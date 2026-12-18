@@ -118,11 +118,13 @@ S64 notarySig
 | `POST /release` | см. ниже |
 
 `/release`: `bytes receipt(SCL1)  u8 index  u64 ts  S64 sig(receipt.actor, "SCREL1" ‖ receipt ‖ index ‖ ts)`.
-Хранитель проверяет подпись нотариуса, тип 3/5 (тип 3 — не старше 1 часа), что
-`receipt.publisher` = владелец доли, и возвращает `wrap(share, receipt.buyerBox, recordId‖index)`.
+Хранитель проверяет подпись нотариуса, тип 3/5/13 (квитанции 3 и 13 действуют 90 минут),
+что `receipt.publisher` = владелец доли, и возвращает
+`wrap(share, receipt.buyerBox, recordId‖index)`. `PUT /share` принимает только подписанные
+доли, зашифрованные для box-ключа этого хранителя; сохраняется не более 20 000 долей.
 
 Rust PC-сервер (`scserver`) хранит hash-addressed блоки общей P2P-базы в `SC_DATA/p2p/blocks/`, объявления узлов в
-`SC_DATA/p2p/peers/`, а курсоры синхронизации — в `SC_DATA/p2p/sync.bin`. При запуске он
+`SC_DATA/p2p/peers/`, доли ключей в `SC_DATA/p2p/shares/`, а курсоры синхронизации — в `SC_DATA/p2p/sync.bin`. При запуске он
 перепроверяет подписи и CID файлов. Для исходящих соединений к Yggdrasil-узлам используется
 локальный SOCKS5 `SC_SOCKS`; `SC_BOOTSTRAP` принимает список URL вида `http://[200::...]:7700`.
 Отдельный `sctracker` читает прямые подключения из loopback Admin JSON-line API Yggdrasil-NG (`getPeers`),
@@ -148,7 +150,7 @@ Rust PC-сервер (`scserver`) хранит hash-addressed блоки общ�
 
 | Запрос | Ответ |
 |---|---|
-| `GET /info` | `K32 notaryKey  u32 starter  u32 publishReward  u32 confirmReward  u32 maxPrice  u32 ticketTtlSec  u32 refundWindowSec  u8 refundLimit  uv n  n×str url  uv m  m×K32 admin` (url — все серверы кластера, admin — ключи администраторов) |
+| `GET /info` | `K32 notaryKey  u32 starter  u32 publishReward  u32 confirmReward  u32 maxPrice  u32 ticketTtlSec  u32 refundWindowSec  u8 refundLimit  uv n  n×str url  uv m  m×K32 admin` (url — серверы кластера, дополнительно известные серверу узлы с флагом нотариуса и SC_CLUSTER_SERVERS; admin — ключи администраторов) |
 | `POST /challenge` | `bytes nonce` (для аттестации) |
 | `POST /tx` | тело `u8 type  K32 actor  bytes body  S64 actorSig  bytes attachment` → `SCL1` |
 | `GET /ledger?from=seq` | `uv n` + n × `bytes SCL1` (до 500) |

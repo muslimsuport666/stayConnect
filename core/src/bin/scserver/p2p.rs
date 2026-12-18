@@ -6,14 +6,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aes_gcm::aead::{Aead, Payload};
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use curve25519_dalek::montgomery::MontgomeryPoint;
-use sccore::binfmt::{from_hex, to_hex, Reader, Writer};
+use hkdf::Hkdf;
+use sccore::binfmt::{to_hex, Reader, Writer};
 use sccore::crypto::{ed_pub, ed_sign, ed_verify, sha256};
+use sha2::Sha256;
 
 const MAX_RECORD: usize = 16 * 1024;
 const MAX_RECORD_BLOCK: usize = 16 * 1024;
 const MAX_BLOCK: usize = 64 * 1024 + 256;
 const MAX_PEERS: usize = 100_000;
+const MAX_SHARES: usize = 20_000;
+const MAX_SHARE_SIZE: usize = 256;
+const MAX_SHARE_BLOB: usize = 384;
 pub const MAX_PAGE: usize = 20_000;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -36,6 +43,7 @@ struct NodeRecord {
     sign: [u8; 32],
     ygg: [u8; 16],
     port: u16,
+    flags: u8,
     ts: u64,
     raw: Vec<u8>,
 }
@@ -51,8 +59,10 @@ pub struct P2pDb {
     lock_path: PathBuf,
     blocks_dir: PathBuf,
     peers_dir: PathBuf,
+    shares_dir: PathBuf,
     sign_seed: [u8; 32],
     sign_pub: [u8; 32],
+    box_seed: [u8; 32],
     box_pub: [u8; 32],
     ygg: Option<[u8; 16]>,
     public_port: u16,
@@ -73,8 +83,10 @@ impl P2pDb {
         let dir = data_dir.join("p2p");
         let blocks_dir = dir.join("blocks");
         let peers_dir = dir.join("peers");
+        let shares_dir = dir.join("shares");
         fs::create_dir_all(&blocks_dir)?;
         fs::create_dir_all(&peers_dir)?;
+        fs::create_dir_all(&shares_dir)?;
         let lock_path = dir.join("p2p.lock");
         let startup_lock = OpenOptions::new()
             .create(true)
@@ -99,8 +111,10 @@ impl P2pDb {
             lock_path,
             blocks_dir,
             peers_dir,
+            shares_dir,
             sign_seed,
             sign_pub,
+            box_seed,
             box_pub,
             ygg,
             public_port,
@@ -273,6 +287,69 @@ impl P2pDb {
         Ok(true)
     }
 
+    pub fn store_share(&self, raw: &[u8]) -> Result<(), String> {
+        let share = parse_share(raw)?;
+        let mut plain = unwrap_share(
+            &self.box_seed,
+            &self.box_pub,
+            &share.wrapped,
+            &share_info(&share.record_id, share.index),
+        )?;
+        if plain.len() != 32 {
+            plain.fill(0);
+            return Err("invalid share payload".into());
+        }
+        plain.fill(0);
+
+        let _lock = self.lock_shared_dir().map_err(|e| e.to_string())?;
+        let path = self.share_path(&share.record_id, &share.owner, share.index);
+        if !path.exists() {
+            let count = fs::read_dir(&self.shares_dir)
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "scs"))
+                .count();
+            if count >= MAX_SHARES {
+                return Err("share capacity reached".into());
+            }
+        }
+        atomic_write(&path, raw).map_err(|e| e.to_string())
+    }
+
+    pub fn release_share(
+        &self,
+        record_id: &[u8; 16],
+        owner: &[u8; 32],
+        index: u8,
+        buyer_box: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, String> {
+        let _lock = self.lock_shared_dir().map_err(|e| e.to_string())?;
+        let path = self.share_path(record_id, owner, index);
+        let raw = match fs::read(path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let share = parse_share(&raw)?;
+        let info = share_info(record_id, index);
+        let mut plain = unwrap_share(&self.box_seed, &self.box_pub, &share.wrapped, &info)?;
+        if plain.len() != 32 {
+            plain.fill(0);
+            return Err("invalid share payload".into());
+        }
+        let wrapped = wrap_share(&plain, buyer_box, &info);
+        plain.fill(0);
+        wrapped.map(Some)
+    }
+
+    fn share_path(&self, record_id: &[u8; 16], owner: &[u8; 32], index: u8) -> PathBuf {
+        self.shares_dir.join(format!(
+            "{}-{}-{index}.scs",
+            to_hex(record_id),
+            to_hex(owner)
+        ))
+    }
+
     pub fn get_block(&self, cid: &[u8; 32]) -> Option<Vec<u8>> {
         fs::read(self.blocks_dir.join(format!("{}.block", to_hex(cid))))
             .ok()
@@ -334,6 +411,25 @@ impl P2pDb {
             .filter(|p| is_ygg(p.ygg) && p.port != 0)
             .map(|p| format!("http://[{}]:{}", Ipv6Addr::from(p.ygg), p.port))
             .collect()
+    }
+
+    pub fn notary_urls(&self) -> Vec<String> {
+        let now = now_ms();
+        let mut urls: Vec<String> = self
+            .peers
+            .values()
+            .filter(|peer| {
+                now.saturating_sub(peer.ts) <= 7 * 24 * 60 * 60 * 1000
+                    && peer.flags & 2 != 0
+                    && is_ygg(peer.ygg)
+                    && peer.port != 0
+            })
+            .map(|peer| format!("http://[{}]:{}", Ipv6Addr::from(peer.ygg), peer.port))
+            .collect();
+        urls.sort();
+        urls.dedup();
+        urls.truncate(32);
+        urls
     }
 
     fn load_objects(&mut self) -> std::io::Result<()> {
@@ -646,7 +742,7 @@ fn parse_node(raw: &[u8], now: u64) -> Result<NodeRecord, String> {
     let _box = r.fixed(32).map_err(|e| e.0)?;
     let ygg: [u8; 16] = r.fixed(16).map_err(|e| e.0)?.try_into().unwrap();
     let port = r.u16().map_err(|e| e.0)? as u16;
-    let _flags = r.u8().map_err(|e| e.0)?;
+    let flags = u8::try_from(r.u8().map_err(|e| e.0)?).map_err(|e| e.to_string())?;
     let ts = r.u64().map_err(|e| e.0)?;
     let signed = r.pos;
     let sig = r.fixed(64).map_err(|e| e.0)?;
@@ -665,6 +761,7 @@ fn parse_node(raw: &[u8], now: u64) -> Result<NodeRecord, String> {
         sign,
         ygg,
         port,
+        flags,
         ts,
         raw: raw.to_vec(),
     })
@@ -825,9 +922,140 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+struct ShareBlob {
+    record_id: [u8; 16],
+    owner: [u8; 32],
+    index: u8,
+    wrapped: Vec<u8>,
+}
+
+fn parse_share(raw: &[u8]) -> Result<ShareBlob, String> {
+    if raw.len() > MAX_SHARE_BLOB {
+        return Err("share blob too large".into());
+    }
+    let mut r = Reader::new(raw);
+    if r.fixed(4).map_err(|e| e.0)? != b"SCS1" {
+        return Err("bad share magic".into());
+    }
+    let record_id: [u8; 16] = r.fixed(16).map_err(|e| e.0)?.try_into().unwrap();
+    let owner: [u8; 32] = r.fixed(32).map_err(|e| e.0)?.try_into().unwrap();
+    let index = u8::try_from(r.u8().map_err(|e| e.0)?).map_err(|e| e.to_string())?;
+    let threshold = r.u8().map_err(|e| e.0)?;
+    let wrapped = r.bytes(MAX_SHARE_SIZE).map_err(|e| e.0)?;
+    let signed_len = r.pos;
+    let signature = r.fixed(64).map_err(|e| e.0)?;
+    r.done().map_err(|e| e.0)?;
+    if index == 0 || threshold == 0 || wrapped.len() < 60 {
+        return Err("invalid share".into());
+    }
+    if !ed_verify(&owner, &raw[..signed_len], &signature) {
+        return Err("bad share signature".into());
+    }
+    Ok(ShareBlob {
+        record_id,
+        owner,
+        index,
+        wrapped,
+    })
+}
+
+fn share_info(record_id: &[u8; 16], index: u8) -> Vec<u8> {
+    let mut info = Vec::with_capacity(17);
+    info.extend_from_slice(record_id);
+    info.push(index);
+    info
+}
+
+fn share_wrap_key(
+    shared: &[u8; 32],
+    ephemeral_pub: &[u8; 32],
+    recipient_pub: &[u8; 32],
+    info: &[u8],
+) -> Result<[u8; 32], String> {
+    let mut salt = Vec::with_capacity(64);
+    salt.extend_from_slice(ephemeral_pub);
+    salt.extend_from_slice(recipient_pub);
+    let mut hkdf_info = b"stayconnect share v1".to_vec();
+    hkdf_info.extend_from_slice(info);
+    let hkdf = Hkdf::<Sha256>::new(Some(&salt), shared);
+    let mut key = [0u8; 32];
+    hkdf.expand(&hkdf_info, &mut key)
+        .map_err(|_| "share key derivation failed".to_string())?;
+    Ok(key)
+}
+
+fn unwrap_share(
+    box_seed: &[u8; 32],
+    box_pub: &[u8; 32],
+    wrapped: &[u8],
+    info: &[u8],
+) -> Result<Vec<u8>, String> {
+    if wrapped.len() < 60 || wrapped.len() > MAX_SHARE_SIZE {
+        return Err("invalid wrapped share size".into());
+    }
+    let ephemeral_pub: [u8; 32] = wrapped[..32].try_into().unwrap();
+    let mut shared = MontgomeryPoint(ephemeral_pub)
+        .mul_clamped(*box_seed)
+        .to_bytes();
+    if shared == [0; 32] {
+        return Err("invalid wrapped share key".into());
+    }
+    let key_result = share_wrap_key(&shared, &ephemeral_pub, box_pub, info);
+    shared.fill(0);
+    let mut key = key_result?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "invalid share key".to_string())?;
+    let result = cipher
+        .decrypt(
+            Nonce::from_slice(&wrapped[32..44]),
+            Payload {
+                msg: &wrapped[44..],
+                aad: info,
+            },
+        )
+        .map_err(|_| "share is not encrypted for this storage node".to_string());
+    key.fill(0);
+    result
+}
+
+fn wrap_share(plain: &[u8], recipient_pub: &[u8; 32], info: &[u8]) -> Result<Vec<u8>, String> {
+    let mut ephemeral_seed = [0u8; 32];
+    getrandom::getrandom(&mut ephemeral_seed).map_err(|e| e.to_string())?;
+    let ephemeral_pub = MontgomeryPoint::mul_base_clamped(ephemeral_seed).to_bytes();
+    let mut shared = MontgomeryPoint(*recipient_pub)
+        .mul_clamped(ephemeral_seed)
+        .to_bytes();
+    ephemeral_seed.fill(0);
+    if shared == [0; 32] {
+        return Err("invalid recipient box key".into());
+    }
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
+    let key_result = share_wrap_key(&shared, &ephemeral_pub, recipient_pub, info);
+    shared.fill(0);
+    let mut key = key_result?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "invalid share key".to_string())?;
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: plain,
+                aad: info,
+            },
+        )
+        .map_err(|_| "share encryption failed".to_string());
+    key.fill(0);
+    let ciphertext = ciphertext?;
+    let mut wrapped = Vec::with_capacity(32 + 12 + ciphertext.len());
+    wrapped.extend_from_slice(&ephemeral_pub);
+    wrapped.extend_from_slice(&nonce);
+    wrapped.extend_from_slice(&ciphertext);
+    Ok(wrapped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sccore::binfmt::from_hex;
 
     fn temp_dir() -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -863,6 +1091,10 @@ mod tests {
     }
 
     fn node_record(seed: &[u8; 32], ygg: [u8; 16], port: u16) -> Vec<u8> {
+        node_record_with_flags(seed, ygg, port, 2)
+    }
+
+    fn node_record_with_flags(seed: &[u8; 32], ygg: [u8; 16], port: u16, flags: u8) -> Vec<u8> {
         let sign = ed_pub(seed);
         let mut w = Writer::new();
         w.fixed(b"SCN1")
@@ -870,10 +1102,31 @@ mod tests {
             .fixed(&[1; 32])
             .fixed(&ygg)
             .u16(port as u32)
-            .u8(2)
+            .u8(flags.into())
             .u64(now_ms());
         let mut raw = w.into_vec();
         raw.extend_from_slice(&ed_sign(seed, &raw));
+        raw
+    }
+
+    fn signed_share(
+        owner_seed: &[u8; 32],
+        record_id: [u8; 16],
+        index: u8,
+        threshold: u8,
+        recipient_box: &[u8; 32],
+    ) -> Vec<u8> {
+        let wrapped =
+            wrap_share(&[0x47; 32], recipient_box, &share_info(&record_id, index)).unwrap();
+        let mut w = Writer::new();
+        w.fixed(b"SCS1")
+            .fixed(&record_id)
+            .fixed(&ed_pub(owner_seed))
+            .u8(index.into())
+            .u8(threshold.into())
+            .bytes(&wrapped);
+        let mut raw = w.into_vec();
+        raw.extend_from_slice(&ed_sign(owner_seed, &raw));
         raw
     }
 
@@ -918,6 +1171,63 @@ mod tests {
         raw[last] ^= 0x80;
         assert!(db.store_block(&raw).is_err());
         assert!(db.index_page(0, 0, 10).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shares_are_recipient_checked_persistent_and_releasable() {
+        let dir = temp_dir();
+        let db = P2pDb::open(&dir, None, 7700, 10).unwrap();
+        let record_id = [4; 16];
+        let owner_seed = [9; 32];
+        let share = signed_share(&owner_seed, record_id, 2, 1, &db.box_pub);
+        db.store_share(&share).unwrap();
+
+        let buyer_seed = [8; 32];
+        let buyer_box = MontgomeryPoint::mul_base_clamped(buyer_seed).to_bytes();
+        let wrapped = db
+            .release_share(&record_id, &ed_pub(&owner_seed), 2, &buyer_box)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            unwrap_share(
+                &buyer_seed,
+                &buyer_box,
+                &wrapped,
+                &share_info(&record_id, 2)
+            )
+            .unwrap(),
+            [0x47; 32]
+        );
+        drop(db);
+
+        let db = P2pDb::open(&dir, None, 7700, 10).unwrap();
+        assert!(db
+            .release_share(&record_id, &ed_pub(&owner_seed), 1, &buyer_box)
+            .unwrap()
+            .is_none());
+        assert!(db
+            .release_share(&record_id, &ed_pub(&owner_seed), 2, &buyer_box)
+            .unwrap()
+            .is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shares_for_other_nodes_and_invalid_signatures_are_rejected() {
+        let dir = temp_dir();
+        let db = P2pDb::open(&dir, None, 7700, 10).unwrap();
+        let record_id = [3; 16];
+        let owner_seed = [7; 32];
+        let other_seed = [2; 32];
+        let other_pub = MontgomeryPoint::mul_base_clamped(other_seed).to_bytes();
+        let share = signed_share(&owner_seed, record_id, 1, 1, &other_pub);
+        assert!(db.store_share(&share).is_err());
+
+        let mut bad_signature = signed_share(&owner_seed, record_id, 1, 1, &db.box_pub);
+        let last = bad_signature.len() - 1;
+        bad_signature[last] ^= 0x80;
+        assert!(db.store_share(&bad_signature).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -980,6 +1290,21 @@ mod tests {
         assert!(db.store_announced_peer(&first, &ygg).is_ok());
         assert!(db.store_announced_peer(&first, &other_ygg).is_err());
         assert!(db.store_announced_peer(&second, &ygg).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notary_urls_include_only_announced_notary_peers() {
+        let dir = temp_dir();
+        let mut db = P2pDb::open(&dir, None, 7700, 10).unwrap();
+        let notary_ygg = [0x02, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let regular_ygg = [0x02, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+        db.store_peer(&node_record_with_flags(&[6; 32], notary_ygg, 7700, 2))
+            .unwrap();
+        db.store_peer(&node_record_with_flags(&[7; 32], regular_ygg, 7700, 1))
+            .unwrap();
+
+        assert_eq!(db.notary_urls(), vec!["http://[201::1]:7700"]);
         fs::remove_dir_all(dir).unwrap();
     }
 

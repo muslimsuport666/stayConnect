@@ -20,6 +20,14 @@ class ServerRegistryTest {
     }
 
     @Test
+    fun configuredPrimaryServerIsTheFirstBootstrap() {
+        assertEquals(
+            "http://[200:dbe:4236:634d:a1d1:c770:decd:c74b]:7700",
+            ServerRegistry.BOOTSTRAP.first(),
+        )
+    }
+
+    @Test
     fun cleartextIsLimitedToYggdrasilAndPrivateAddresses() {
         assertTrue(P2pClient.allowsCleartextHost("200:1::1"))
         assertTrue(P2pClient.allowsCleartextHost("192.168.1.20"))

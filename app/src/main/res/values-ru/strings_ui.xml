@@ -161,6 +161,10 @@
     <string name="s_372fdad4">Включить Wi-Fi</string>
     <string name="s_3741fb66">\u0020· обновлено %1$s</string>
     <string name="s_38210da6">Нет своих сетей для публикации</string>
+    <string name="bulk_publish_counts">В локальной базе: %1$d сетей · ваши: %2$d · подходят для публикации: %3$d</string>
+    <string name="bulk_publish_missing_bssid">У %1$d ваших сетей не указан BSSID (MAC); добавьте его в карточке сети для публикации.</string>
+    <string name="bulk_publish_missing_key">У %1$d ваших сетей отсутствует ключ шифрования; сохраните их заново перед публикацией.</string>
+    <string name="bulk_publish_no_eligible">Для публикации у ваших сетей не хватает BSSID или ключа шифрования.</string>
     <string name="s_393c62f4">2,4 ГГц</string>
     <string name="s_39fefceb">\u0020· бесплатная: может хранить данные</string>
     <string name="s_3a63d4bc">Добавить сервер</string>
@@ -620,6 +624,8 @@
     <string name="s_eb785c3c">Старый пароль работает — менять не нужно</string>
     <string name="s_ebb909bc">Фильтр на телефоне</string>
     <string name="s_ec3eb6cb">Быстрая публикация</string>
+    <string name="fast_publish_admin_only">Быстрая массовая публикация доступна только администраторам сети.</string>
+    <string name="fast_publish_replicating">Передаю опубликованные сети в общую базу…</string>
     <string name="s_ed2bbfbc">Удалить</string>
     <string name="s_ed38ca61">Открыть фото</string>
     <string name="s_ed463f23">Поступила</string>

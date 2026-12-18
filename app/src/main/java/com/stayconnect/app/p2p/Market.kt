@@ -103,9 +103,9 @@ class Market(
     private fun guardianBase(g: Guardian, peers: Map<String, PeerEntity>): String =
         client.nodeUrl(yggText(g.ygg), peers[g.sign.toHex()]?.port ?: YggNode.STORE_PORT)
 
-    data class PublishResult(val guardians: Int, val threshold: Int, val onlyServer: Boolean)
+    data class PublishResult(val guardians: Int, val threshold: Int, val onlyServer: Boolean, val cid: String)
 
-    /** [finish] = false — без разноса блоков и обновления журнала (для пакетной публикации: делается один раз в конце). */
+    /** [finish] = false — отложить разноску блока и обновление журнала до отдельного шага вызывающего кода. */
     suspend fun publish(network: WifiNetwork, price: Int, finish: Boolean = true): PublishResult = YggNode.use(context) {
         DbProgress.begin(KEY, str(R.string.dbstate_task_publish))
         try {
@@ -138,10 +138,39 @@ class Market(
             }.filterNotNull().distinctBy { it.sign.toHex() }
             serverNodes.take(MAX_GUARDIANS).forEach { crawler().rememberPeer(it); candidates += Guardian(it.sign, it.box, it.ygg, 0) }
             serverKeys = serverNodes.map { it.sign.toHex() }.toSet()
-            dao.alivePeers(System.currentTimeMillis() - 2 * 3600_000L)
+            val peerCandidates = dao.alivePeers(System.currentTimeMillis() - 2 * 3600_000L)
                 .filter { it.signKey != me.signPub.toHex() && it.signKey !in serverKeys }
+                .distinctBy { it.signKey }
+                .take((MAX_GUARDIANS - candidates.size) * 3)
+            val probeGate = Semaphore(3)
+            val reachablePeers = coroutineScope {
+                peerCandidates.map { peer ->
+                    async {
+                        probeGate.withPermit {
+                            try {
+                                val node = client.node(client.nodeUrl(peer.ygg, peer.port))
+                                if (node.sign.toHex() != peer.signKey) {
+                                    AppLog.w("market", "guardian identity mismatch for ${peer.signKey.take(12)}")
+                                    null
+                                } else {
+                                    node
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                AppLog.w("market", "guardian ${peer.signKey.take(12)} unavailable: ${e.message}")
+                                null
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            reachablePeers.filterNotNull().distinctBy { it.sign.toHex() }
                 .take(MAX_GUARDIANS - candidates.size)
-                .forEach { candidates += Guardian(it.signKey.hexToBytes(), it.boxKey.hexToBytes(), yggBytes(it.ygg), 0) }
+                .forEach { node ->
+                    crawler().rememberPeer(node)
+                    candidates += Guardian(node.sign, node.box, node.ygg, 0)
+                }
             if (candidates.isEmpty()) error(str(R.string.s_2f9498f8))
         }
 
@@ -180,7 +209,7 @@ class Market(
             replicate()
             runCatching { refreshLedger() }
         }
-        return PublishResult(placed.size, k, placed.all { it.sign.toHex() in serverKeys })
+        return PublishResult(placed.size, k, placed.all { it.sign.toHex() in serverKeys }, rec.cid.toHex())
     }
 
     /** Разносит свои опубликованные блоки по серверу и нескольким живым узлам. */
@@ -188,6 +217,18 @@ class Market(
         // Свои записи каталога и свои объекты (база знаний, личные записи, доступы).
         val mine = dao.allPublished().mapNotNull { p -> blocks.read(p.cid) } +
             dao.objectsBy(identity().signPub.toHex()).mapNotNull { blocks.read(it.cid) }
+        replicateBlocks(mine)
+    }
+
+    /** Разносит только блоки, опубликованные в текущей пакетной операции. */
+    suspend fun replicatePublished(cids: Collection<String>) {
+        val mine = cids.distinct().map { cid ->
+            blocks.read(cid) ?: error("published block $cid is missing from local storage")
+        }
+        replicateBlocks(mine)
+    }
+
+    private suspend fun replicateBlocks(mine: List<ByteArray>) {
         if (mine.isEmpty()) return
         val targets = buildList {
             addAll(registry().p2pServers())
@@ -198,9 +239,11 @@ class Market(
         coroutineScope {
             targets.map { base ->
                 async {
-                    mine.map { raw ->
-                        async { gate.withPermit { runCatching { client.putBlock(base, raw) } } }
-                    }.awaitAll()
+                    for (batch in mine.chunked(64)) {
+                        batch.map { raw ->
+                            async { gate.withPermit { runCatching { client.putBlock(base, raw) } } }
+                        }.awaitAll()
+                    }
                 }
             }.awaitAll()
         }

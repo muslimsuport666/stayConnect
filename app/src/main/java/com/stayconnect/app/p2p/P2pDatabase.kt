@@ -178,6 +178,7 @@ interface P2pDao {
     @Query("SELECT * FROM catalog ORDER BY ssid COLLATE NOCASE") fun observeCatalog(): Flow<List<CatalogEntity>>
     @Query("SELECT * FROM catalog WHERE storedAt > :since") suspend fun catalogSince(since: Long): List<CatalogEntity>
     @Query("SELECT COUNT(*) FROM catalog") suspend fun catalogCount(): Int
+    @Query("SELECT COUNT(*) FROM catalog") fun observeCatalogCount(): Flow<Int>
     @Query("SELECT * FROM catalog") suspend fun catalogAll(): List<CatalogEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putShare(s: ShareEntity)
