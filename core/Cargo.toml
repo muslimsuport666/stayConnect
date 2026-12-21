@@ -24,6 +24,7 @@ openraft-sledstore = { version = "=0.9.21", optional = true }
 sled = { version = "0.34", optional = true }
 redb = { version = "=5.0.1", optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
+rand = "0.8"
 
 [features]
 # Включается при кросс-сборке под Android: добавляет JNI-экспорты для приложения.

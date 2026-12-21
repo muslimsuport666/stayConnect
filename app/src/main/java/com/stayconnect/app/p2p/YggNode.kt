@@ -184,6 +184,9 @@ object YggNode {
         nativeNode = runCatching {
             YggCore.open(seed, settings.yggTargetPeers, if (settings.yggUsePublicPeers) 0 else settings.yggTargetPeers).also {
                 it.listen(STORE_PORT)
+                val publicPeers = ensurePeers(context)
+                publicPeers?.let { file -> it.importPeerList(file.readBytes()) }
+                parseYggPeerUris(settings.yggManualPeers).forEach { uri -> it.addPeer(uri, false) }
             }
         }.getOrElse {
             _status.value = Status(error = it.message ?: "Yggdrasil-lite failed to start")
@@ -194,6 +197,13 @@ object YggNode {
         StorageServer.start(context)
         activeForwardKeys.clear()
         activeForwardKeys.addAll(forwards.keys)
+        scope.launch {
+            while (nativeNode != null) {
+                val peers = nativeNode?.peerCount ?: 0
+                _status.value = _status.value.copy(peersUp = peers)
+                delay(3_000)
+            }
+        }
         AppLog.i(TAG, "yggdrasil-lite library started; address=$address")
     }
 

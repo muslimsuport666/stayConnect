@@ -1535,6 +1535,7 @@ dependencies = [
  "jni",
  "openraft",
  "openraft-sledstore",
+ "rand 0.8.8",
  "redb",
  "serde",
  "serde_json",

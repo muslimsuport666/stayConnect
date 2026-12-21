@@ -370,6 +370,17 @@ pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_nlisten(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_nimportPeerList(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    json: JByteArray,
+) -> jint {
+    let json = env.convert_byte_array(&json).unwrap_or_default();
+    unsafe { ygg(handle) }.import_peer_list(&json) as jint
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_npeerCount(
     _env: JNIEnv,
     _class: JClass,
