@@ -28,7 +28,6 @@ cp "$ROOT/core/target/release/sctracker" "$DIST/stayconnect-sctracker-linux-x86_
 mkdir -p "$BUNDLE"
 cp "$DIST/stayconnect-scserver-linux-x86_64" "$BUNDLE/"
 cp "$DIST/stayconnect-sctracker-linux-x86_64" "$BUNDLE/"
-cp "$DIST/stayconnect-tcp-node-linux-x86_64" "$BUNDLE/"
 cp "$ROOT/docs/server-linux.md" "$BUNDLE/README.md"
 cp "$ROOT/LICENSE" "$BUNDLE/LICENSE"
 cp "$ROOT/NOTICE" "$BUNDLE/NOTICE"
@@ -38,7 +37,7 @@ cp "$BUNDLE/yggdrasil-lite-source.tar.gz" "$DIST/stayconnect-yggdrasil-lite-sour
 cp "$ROOT/LICENSE" "$DIST/stayconnect-yggdrasil-lite-MPL-2.0.txt"
 printf '%s\n' \
     "Yggdrasil-lite source: https://github.com/vasil646srb/yggdrasil-lite/tree/$YGG_COMMIT" \
-    'The source archive contains the pinned checkout with Ygg settings patches applied.' \
+    'The source archive contains the pinned checkout of yggdrasil-lite.' \
     'The pinned upstream Cargo.toml declares MPL-2.0; see LICENSE and NOTICE.' \
     > "$BUNDLE/THIRD_PARTY_SOURCES.txt"
 tar -czf "$DIST/stayconnect-server-linux-x86_64.tar.gz" -C "$DIST" stayconnect-server-linux-x86_64

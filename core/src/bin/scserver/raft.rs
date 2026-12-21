@@ -682,7 +682,6 @@ mod tests {
                         &root.join(index.to_string()),
                         ids[index],
                         address.clone(),
-                        None,
                         node_seeds[index],
                         if index == 0 {
                             BTreeMap::new()
@@ -784,7 +783,6 @@ mod tests {
             &root.join("0"),
             ids[0],
             addresses[0].clone(),
-            None,
             node_seeds[0],
             BTreeMap::new(),
             false,

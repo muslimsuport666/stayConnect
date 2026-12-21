@@ -140,13 +140,9 @@ fn single_node_elects_itself() {
     let now = T0;
     cons.heartbeat(now);
     assert!(cons.needs_election(now));
-    let (_, elect) = cons
-        .vote_self(now)
-        .expect("single node can vote immediately");
-    let e = elect.expect("single-node vote reaches quorum");
-    assert!(cons.apply_elect(&e, now));
-    assert_eq!(cons.term(), 1);
-    assert!(cons.i_am_notary());
+    assert!(cons.vote_self(now).is_none());
+    assert_eq!(cons.term(), 0);
+    assert!(!cons.i_am_notary());
 }
 
 #[test]

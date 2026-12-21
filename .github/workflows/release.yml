@@ -98,9 +98,7 @@ jobs:
             dist/stayconnect-server-linux-x86_64.tar.gz \
             dist/stayconnect-scserver-linux-x86_64 \
             dist/stayconnect-sctracker-linux-x86_64 \
-            dist/stayconnect-tcp-node-linux-x86_64 \
             dist/stayconnect-yggdrasil-lite-source.tar.gz \
-            dist/stayconnect-yggdrasil-lite-settings.patch \
             dist/stayconnect-yggdrasil-lite-MPL-2.0.txt \
             "dist/stayconnect-android-${{ steps.version.outputs.name }}.apk" \
             --target "$GITHUB_SHA" \

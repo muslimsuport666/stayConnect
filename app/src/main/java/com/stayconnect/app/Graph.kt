@@ -148,6 +148,7 @@ class StayConnectApp : Application() {
         CrawlWorker.schedule(this)
         if (Graph.settings.nodePersistent || Graph.settings.notaryEnabled) runCatching { NodeService.setEnabled(this, true) }
         // Участвует в выборах: движок нотариуса запустится, только если этот узел изберут.
-        if (Graph.settings.notaryEnabled) runCatching { com.stayconnect.app.p2p.Election.start(this) }
+        // Android is replica-only; never start the writable election role on app startup.
+        Graph.settings.notaryEnabled = false
     }
 }
