@@ -6,6 +6,7 @@ pub mod consensus;
 pub mod crypto;
 pub mod notary;
 pub mod wire;
+pub mod ygg;
 
 #[cfg(feature = "android")]
 mod jni_api;

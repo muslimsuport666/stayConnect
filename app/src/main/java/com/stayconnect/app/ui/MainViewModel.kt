@@ -569,7 +569,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * только если этот узел изберут (Election.updateRole).
      */
     fun setNotary(on: Boolean) = inBackground("notary", str(R.string.notary_starting)) {
-        Graph.settings.notaryEnabled = on
+        if (on) throw IllegalStateException("Phone nodes cannot be notary engines")
+        Graph.settings.notaryEnabled = false
         if (on) {
             if (!Graph.settings.nodePersistent) NodeService.setEnabled(context, true)
             var waited = 0

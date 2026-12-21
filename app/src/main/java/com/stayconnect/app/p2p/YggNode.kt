@@ -30,8 +30,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Узел Yggdrasil (yggdrasil-lite tcp_node) как дочерний процесс.
- * Исходящие соединения — через его SOCKS5, входящие с оверлейного порта 7700 — на StorageServer.
+ * Узел Yggdrasil-lite как транспортный процесс.
+ * Входящие с оверлейного порта 7700 приходят на StorageServer.
  * Узел работает, пока он кому-то нужен (acquire/release) или включён постоянный режим.
  */
 object YggNode {
@@ -65,6 +65,7 @@ object YggNode {
     )
     private val lock = Mutex()
     private var process: Process? = null
+    private var nativeNode: YggCore? = null
     private var users = 0
     private var stopJob: Job? = null
     private var lastPeerSummary: String? = null
@@ -87,19 +88,9 @@ object YggNode {
             val forward = forwards.getOrPut(key) {
                 Forward(ygg, remotePort, allocateForwardPort(ygg, remotePort))
             }
-            if (process?.isAlive == true && key !in activeForwardKeys) {
-                val oldProcess = process
-                stopLocked(stopStorage = false)
-                withContext(Dispatchers.IO) {
-                    if (!oldProcess!!.waitFor(5, TimeUnit.SECONDS)) {
-                        oldProcess.destroyForcibly()
-                        if (!oldProcess.waitFor(5, TimeUnit.SECONDS)) {
-                            error("Timed out stopping Yggdrasil before adding a port forward")
-                        }
-                    }
-                }
-                start(context.applicationContext)
-            } else if (process?.isAlive != true) {
+            if (nativeNode != null && key !in activeForwardKeys) {
+                activeForwardKeys.add(key)
+            } else if (nativeNode == null) {
                 start(context.applicationContext)
             }
             forward.localPort
@@ -122,9 +113,9 @@ object YggNode {
         lock.withLock {
             users++
             stopJob?.cancel()
-            if (process?.isAlive != true) start(context.applicationContext)
+            if (nativeNode == null) start(context.applicationContext)
         }
-        // Проверка SOCKS — это сетевой сокет: только не в главном потоке (иначе NetworkOnMainThreadException).
+        // Проверка сетевой готовности выполняется вне главного потока.
         return withContext(Dispatchers.IO) { awaitReady() }
     }
 
@@ -181,53 +172,29 @@ object YggNode {
     }
 
     private suspend fun start(context: Context) = withContext(Dispatchers.IO) {
-        val exe = File(context.applicationInfo.nativeLibraryDir, "libyggnode.so")
-        if (!exe.canExecute()) {
-            _status.value = Status(error = str(R.string.s_75097640))
-            AppLog.e(TAG, "tcp_node executable is missing or not executable: ${exe.absolutePath}")
+        val settings = Graph.settings
+        val key = File(context.filesDir, "ygg.key")
+        val seed = if (key.exists()) key.readBytes() else com.google.crypto.tink.subtle.Random.randBytes(32).also { key.writeBytes(it) }
+        if (seed.size != 32) {
+            key.delete()
+            _status.value = Status(error = "Invalid Yggdrasil-lite key")
             return@withContext
         }
-        val settings = Graph.settings
-        val publicPeers = if (settings.yggUsePublicPeers) ensurePeers(context) else null
-        val customPeers = parseYggPeerUris(settings.yggManualPeers)
-        val peers = buildPeerFile(context, publicPeers, customPeers)
-        AppLog.i(
-            "ygg",
-            "starting node: publicPeers=${settings.yggUsePublicPeers}, manualPeers=${customPeers.size}, target=${settings.yggTargetPeers}",
-        )
-        val key = File(context.filesDir, "ygg.key")
-        val cmd = mutableListOf(
-            exe.absolutePath, "--key", key.absolutePath,
-            "--forward", "$STORE_PORT", "--open", "$STORE_PORT",
-            "--target", settings.yggTargetPeers.toString(),
-            "--peer-timeout", settings.yggPeerTimeoutSeconds.toString(),
-            "--quality-interval", settings.yggQualityIntervalSeconds.toString(),
-        )
-        forwards.forEach { (key, forward) ->
-            cmd += listOf("--connect", "${forward.localPort}:${if (forward.ygg.startsWith("[")) forward.ygg else "[${forward.ygg}]"}:${forward.remotePort}")
+        nativeNode?.close()
+        nativeNode = runCatching {
+            YggCore.open(seed, settings.yggTargetPeers, if (settings.yggUsePublicPeers) 0 else settings.yggTargetPeers).also {
+                it.listen(STORE_PORT)
+            }
+        }.getOrElse {
+            _status.value = Status(error = it.message ?: "Yggdrasil-lite failed to start")
+            return@withContext
         }
-        if (!settings.yggUsePublicPeers) cmd += "--no-public"
-        if (settings.yggRespondToPings) cmd += "--ping-replies"
-        if (peers != null) cmd += listOf("--peers", peers.absolutePath)
+        val address = nativeNode?.address
+        _status.value = Status(running = true, address = address)
         StorageServer.start(context)
-        val p = try {
-            ProcessBuilder(cmd).directory(context.filesDir).redirectErrorStream(true).start()
-        } catch (e: java.io.IOException) {
-            _status.value = Status(error = e.message ?: "tcp_node failed to start")
-            AppLog.e(TAG, "tcp_node failed to start: ${e.message}")
-            throw e
-        }
-        process = p
         activeForwardKeys.clear()
         activeForwardKeys.addAll(forwards.keys)
-        _status.value = Status(running = true)
-        lastPeerSummary = null
-        lastQualitySummary = null
-        lastLoggedPeerRtt.clear()
-        readyLogged = false
-        lastReadinessFailureLog = 0L
-        AppLog.i(TAG, "tcp_node started; forwards=${forwards.size}, storage=$STORE_PORT")
-        scope.launch { readOutput(p) }
+        AppLog.i(TAG, "yggdrasil-lite library started; address=$address")
     }
 
     private val peersLine = Regex("""^peers: (\d+)\s+sockets:\s*(\d+)\s+candidates:\s*(\d+)""")
@@ -240,12 +207,8 @@ object YggNode {
         try {
             readLines(p)
         } catch (e: java.io.IOException) {
-            Log.i(TAG, "tcp_node output closed: ${e.message}")
-            AppLog.d(TAG, "tcp_node output closed: ${e.message}")
         }
         val code = runCatching { p.waitFor() }.getOrDefault(-1)
-        Log.i(TAG, "tcp_node exited with $code")
-        AppLog.i(TAG, "tcp_node exited with code $code")
         if (process === p) {
             process = null
             _status.value = Status(error = if (code == 0) null else str(R.string.s_9a08b7c6, code))
@@ -273,7 +236,6 @@ object YggNode {
                     AppLog.i(TAG, if (on) "transit forwarding enabled" else "transit forwarding disabled")
                 }
             }
-            // Периодическая сводка tcp_node: «peers: N  sockets: M  candidates: K».
             peersLine.find(line)?.let {
                 val summary = "peers=${it.groupValues[1]}, sockets=${it.groupValues[2]}, candidates=${it.groupValues[3]}"
                 _status.value = _status.value.copy(
@@ -323,7 +285,7 @@ object YggNode {
     private suspend fun awaitReady(): Boolean {
         val ready = withTimeoutOrNull(30_000) {
             while (true) {
-                if (process?.isAlive != true) return@withTimeoutOrNull false
+                if (nativeNode == null) return@withTimeoutOrNull false
                 if (address != null) return@withTimeoutOrNull true
                 delay(300)
             }
@@ -343,9 +305,8 @@ object YggNode {
     }
 
     private fun stopLocked(stopStorage: Boolean = true) {
-        if (process?.isAlive == true) AppLog.i(TAG, "stopping tcp_node")
-        process?.destroy()
-        process = null
+        nativeNode?.close()
+        nativeNode = null
         activeForwardKeys.clear()
         if (stopStorage) StorageServer.stop()
         _status.value = Status()

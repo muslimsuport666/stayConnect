@@ -52,8 +52,6 @@ jobs:
           set -euo pipefail
           git clone --filter=blob:none https://github.com/vasil646srb/yggdrasil-lite.git "$RUNNER_TEMP/yggdrasil-lite"
           git -C "$RUNNER_TEMP/yggdrasil-lite" checkout --detach 7f3c80ad8dbe98e69b9aacee427bd24688e11277
-          git -C "$RUNNER_TEMP/yggdrasil-lite" apply "$GITHUB_WORKSPACE/scripts/patches/yggdrasil-lite-socks.patch"
-          git -C "$RUNNER_TEMP/yggdrasil-lite" apply "$GITHUB_WORKSPACE/scripts/patches/yggdrasil-lite-settings.patch"
           export YGG="$RUNNER_TEMP/yggdrasil-lite"
           export NDK="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
           ./scripts/build-core.sh

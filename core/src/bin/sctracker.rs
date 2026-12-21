@@ -103,7 +103,7 @@ fn discover(db: &mut p2p::P2pDb, admin_api: SocketAddr, target_port: u16) -> Res
 
     let checked = candidates.len();
     let responses = probe_peers(&candidates, |base| {
-        p2p::http_request_with_timeout(base, "GET", "/p2p/v1/node", &[], None, PROBE_TIMEOUT)
+        p2p::http_request_with_timeout(base, "GET", "/p2p/v1/node", &[], PROBE_TIMEOUT)
             .ok()
             .filter(|response| response.status == 200)
             .map(|response| response.body)

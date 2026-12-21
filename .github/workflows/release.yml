@@ -49,8 +49,6 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi
           git clone --filter=blob:none https://github.com/vasil646srb/yggdrasil-lite.git "$RUNNER_TEMP/yggdrasil-lite"
           git -C "$RUNNER_TEMP/yggdrasil-lite" checkout --detach 7f3c80ad8dbe98e69b9aacee427bd24688e11277
-          git -C "$RUNNER_TEMP/yggdrasil-lite" apply "$GITHUB_WORKSPACE/scripts/patches/yggdrasil-lite-socks.patch"
-          git -C "$RUNNER_TEMP/yggdrasil-lite" apply "$GITHUB_WORKSPACE/scripts/patches/yggdrasil-lite-settings.patch"
           export YGG="$RUNNER_TEMP/yggdrasil-lite"
           export NDK="$ANDROID_SDK_ROOT/ndk/27.2.12479018"
           ./scripts/build-core.sh
@@ -102,7 +100,6 @@ jobs:
             dist/stayconnect-sctracker-linux-x86_64 \
             dist/stayconnect-tcp-node-linux-x86_64 \
             dist/stayconnect-yggdrasil-lite-source.tar.gz \
-            dist/stayconnect-yggdrasil-lite-socks.patch \
             dist/stayconnect-yggdrasil-lite-settings.patch \
             dist/stayconnect-yggdrasil-lite-MPL-2.0.txt \
             "dist/stayconnect-android-${{ steps.version.outputs.name }}.apk" \

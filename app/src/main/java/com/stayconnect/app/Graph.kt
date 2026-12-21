@@ -71,8 +71,10 @@ object Graph {
     var notaryEngine: NotaryCore? = null
         private set
 
-    /** Запустить нотариуса на телефоне: восстановить журнал из базы и начать подписывать новые записи. */
+    /** Телефон является репликой и никогда не создаёт записывающий движок нотариуса. */
     suspend fun startNotaryEngine() {
+        throw IllegalStateException("Phone nodes cannot be notary engines")
+
         val seedHex = settings.notaryOwnSeed ?: run {
             val s = com.google.crypto.tink.subtle.Random.randBytes(32)
             settings.notaryOwnSeed = s.toHex()

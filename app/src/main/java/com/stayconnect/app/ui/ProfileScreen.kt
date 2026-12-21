@@ -365,6 +365,7 @@ private fun WalletAndNode(vm: MainViewModel) {
         }
         Switch(
             checked = notary,
+            enabled = false,
             onCheckedChange = {
                 notary = it
                 if (it) {

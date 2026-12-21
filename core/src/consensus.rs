@@ -260,9 +260,7 @@ impl Consensus {
     fn eligible(&self, key: &[u8; 32], now: i64) -> bool {
         let live = self.members.get(key).map_or(false, |&t| now - t <= MEMBER_WINDOW_MS);
         let uptime = self.member_since.get(key).map_or(0, |&s| now - s);
-        // A phone with no reachable peers must be able to run its own notary.
-        let solo_self = *key == self.me && self.live(now).len() == 1;
-        live && (uptime >= MIN_UPTIME_MS || solo_self)
+        live && uptime >= MIN_UPTIME_MS
     }
 
     fn live(&self, now: i64) -> Vec<[u8; 32]> {

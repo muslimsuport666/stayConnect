@@ -41,7 +41,6 @@ Rust core (core/)
 Linux binaries
   ├── scserver: P2P server and quorum ledger
   ├── sctracker: Yggdrasil-NG peer discovery tracker
-  └── tcp_node: bundled Yggdrasil overlay node
 
 Auxiliary
   ├── rainbow/: rainbow-table CLI and storage format
@@ -72,7 +71,6 @@ CSV reading detects comma, semicolon, or tab separators and supports UTF-8 and W
 
 ### P2P storage
 
-The Android app can run a Yggdrasil node through `tcp_node`, packaged as
 `libyggnode.so` because Android launches it from `nativeLibraryDir`. Storage blocks
 are addressed by SHA-256 CID and copied between peers. Blocks and node announcements
 are verified before use.
@@ -122,7 +120,6 @@ Build the Android JNI library:
 ```
 
 For the Yggdrasil process, check out the pinned source commit from [NOTICE](./NOTICE),
-apply `scripts/patches/yggdrasil-lite-socks.patch` and
 `scripts/patches/yggdrasil-lite-settings.patch`, then run:
 
 ```bash
@@ -158,7 +155,6 @@ Basic Linux build:
 ./scripts/build-server-linux.sh
 ```
 
-The script requires Linux x86_64 and builds the server, tracker, and bundled `tcp_node`.
 
 For server installation and quorum setup, see [Linux server guide](./docs/server-linux.md).
 
@@ -177,9 +173,7 @@ Important `scserver` environment variables:
 | `SC_BOOTSTRAP` | Comma-separated initial P2P URLs |
 | `SC_CLUSTER_SERVERS` | Additional URLs to advertise |
 | `SC_YGG_ADDR` | External Yggdrasil IPv6 address when using `SC_YGG_NODE=off` |
-| `SC_YGG_NODE` | Set to `off` to manage `tcp_node` externally |
 | `SC_YGG_PEERS` | Manual comma-separated Ygg TCP peers (used instead of public peer list) |
-| `SC_SOCKS` | SOCKS5 proxy address for P2P traffic |
 | `SC_SYNC_INTERVAL_SECS` | P2P synchronization interval |
 | `SC_MAX_BLOCKS` | Maximum P2P block-store size |
 
@@ -275,7 +269,6 @@ On pushes to `main`, GitHub Actions `.github/workflows/release.yml` can build:
 
 - Linux `scserver`
 - Linux `sctracker`
-- Linux `tcp_node`
 - Signed Android APK
 
 The workflow creates a GitHub release named `stayConnect 7.7.<run-number>` with a tag such as `main-<run-number>-<attempt>`.

@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
 
 /**
  * Узел хранения телефона: маленький HTTP-сервер на 127.0.0.1:7700.
- * tcp_node пробрасывает на него оверлейный порт 7700, так что его видят все узлы Yggdrasil.
+ * Yggdrasil-lite пробрасывает на него оверлейный порт 7700, так что его видят все узлы Yggdrasil.
  */
 object StorageServer {
     private const val TAG = "StorageServer"

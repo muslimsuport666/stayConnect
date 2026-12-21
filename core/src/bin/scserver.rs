@@ -9,7 +9,7 @@
 //!   /p2p/v1/*              — совместимое с Android файловое P2P-хранилище
 //!
 //! Переменные окружения: SC_PORT (8090), SC_DATA, SC_ADMIN, SC_QUORUM_BOOTSTRAP,
-//! SC_YGG_ADDR, SC_YGG_NODE, SC_YGG_TARGET, SC_YGG_PEERS, SC_PUBLIC_PORT, SC_SOCKS, SC_BOOTSTRAP.
+//! SC_YGG_ADDR, SC_YGG_NODE, SC_YGG_TARGET, SC_YGG_PEERS, SC_PUBLIC_PORT, SC_BOOTSTRAP.
 //! Команды консоли: help, status, peers, raft-add, raft-promote, logs [1..500], quit.
 //! Не входит: аппаратная аттестация.
 
@@ -39,22 +39,13 @@ struct Store {
     ledger_path: PathBuf,
     p2p: P2pDb,
     raft: Arc<raft::ServerRaft>,
-    socks: Option<SocketAddr>,
 }
 
 struct YggNodeRuntime {
-    child: Child,
+    runtime: sccore::ygg::YggRuntime,
     address: Ipv6Addr,
-    socks: Option<SocketAddr>,
     connected_peers: Arc<AtomicUsize>,
     best_peer_rtt_ms: Arc<AtomicUsize>,
-}
-
-impl Drop for YggNodeRuntime {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 static RECENT_LOGS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
@@ -167,50 +158,14 @@ fn write_ygg_peer_file(
     Ok(Some(path))
 }
 
-fn configured_socks() -> Result<Option<SocketAddr>, Box<dyn std::error::Error>> {
-    match std::env::var("SC_SOCKS") {
-        Ok(value) if value.eq_ignore_ascii_case("none") || value.is_empty() => Ok(None),
-        Ok(value) => Ok(Some(value.parse()?)),
-        Err(std::env::VarError::NotPresent) => Ok(Some("127.0.0.1:17720".parse()?)),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn default_ygg_node_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let exe = std::env::current_exe()?;
-    let parent = exe
-        .parent()
-        .ok_or("server executable has no parent directory")?;
-    Ok(parent.join("stayconnect-tcp-node-linux-x86_64"))
-}
-
 fn start_ygg_node(
     data_dir: &Path,
-    app_port: u16,
+    _app_port: u16,
     public_port: u16,
-    socks: Option<SocketAddr>,
 ) -> Result<Option<YggNodeRuntime>, Box<dyn std::error::Error>> {
     let setting = std::env::var("SC_YGG_NODE").unwrap_or_default();
     if setting.eq_ignore_ascii_case("off") {
         return Ok(None);
-    }
-    let path = if setting.is_empty() {
-        default_ygg_node_path()?
-    } else {
-        PathBuf::from(setting)
-    };
-    if !path.is_file() {
-        if std::env::var_os("SC_YGG_NODE").is_none() {
-            log_line(format!(
-                "Ygg: bundled tcp_node not found at {}; set SC_YGG_NODE=off to use an external node",
-                path.display()
-            ));
-            return Ok(None);
-        }
-        return Err(format!("tcp_node executable not found: {}", path.display()).into());
-    }
-    if socks.is_some_and(|addr| !addr.ip().is_loopback()) {
-        return Err("SC_SOCKS must be a loopback address when using the bundled tcp_node".into());
     }
     let target: u8 = std::env::var("SC_YGG_TARGET")
         .unwrap_or_else(|_| "4".into())
@@ -220,115 +175,18 @@ fn start_ygg_node(
     }
     let manual_peers = parse_ygg_peer_uris(&std::env::var("SC_YGG_PEERS").unwrap_or_default())
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    let peer_file = write_ygg_peer_file(data_dir, &manual_peers)?;
-
     let key_path = data_dir.join("ygg.key");
-    let mut command = Command::new(&path);
-    command
-        .arg("--key")
-        .arg(&key_path)
-        .arg("--target")
-        .arg(target.to_string())
-        .arg("--forward")
-        .arg(format!("{public_port}:{app_port}"))
-        .arg("--open")
-        .arg(public_port.to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(peer_file) = peer_file {
-        command.arg("--peers").arg(peer_file);
-        log_line(format!(
-            "Ygg: configured {} manual peer(s)",
-            manual_peers.len()
-        ));
+    let seed = load_or_make_key(&key_path)?;
+    let mut runtime = sccore::ygg::YggRuntime::open(seed, target as usize, 0);
+    for peer in &manual_peers {
+        runtime.add_peer(peer, false).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
     }
-    if let Some(socks) = socks {
-        command.arg("--socks").arg(socks.to_string());
-    }
-    let mut child = command.spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("tcp_node stdout was not captured")?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or("tcp_node stderr was not captured")?;
-    let (address_tx, address_rx) = mpsc::channel();
-    let connected_peers = Arc::new(AtomicUsize::new(0));
+    runtime.listen(public_port);
+    let address = Ipv6Addr::from(runtime.address().0);
+    let connected_peers = Arc::new(AtomicUsize::new(runtime.peer_count()));
     let best_peer_rtt_ms = Arc::new(AtomicUsize::new(0));
-    let peer_count = Arc::clone(&connected_peers);
-    let best_rtt = Arc::clone(&best_peer_rtt_ms);
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            match line {
-                Ok(line) => {
-                    if let Some(address) = line
-                        .strip_prefix("device address:")
-                        .and_then(|value| value.trim().parse::<Ipv6Addr>().ok())
-                    {
-                        let _ = address_tx.send(address);
-                    }
-                    if let Some(count) = line
-                        .strip_prefix("peers:")
-                        .and_then(|value| value.split_whitespace().next())
-                        .and_then(|value| value.parse::<usize>().ok())
-                    {
-                        peer_count.store(count, Ordering::Relaxed);
-                        best_rtt.store(0, Ordering::Relaxed);
-                    }
-                    if line.trim_start().starts_with("out ") {
-                        if let Some(rtt) = line
-                            .split_once("rtt=")
-                            .and_then(|(_, value)| value.split_whitespace().next())
-                            .and_then(|value| value.parse::<usize>().ok())
-                        {
-                            let current = best_rtt.load(Ordering::Relaxed);
-                            if current == 0 || rtt < current {
-                                best_rtt.store(rtt, Ordering::Relaxed);
-                            }
-                        }
-                    }
-                    log_line(format!("[tcp_node] {line}"));
-                }
-                Err(error) => {
-                    log_line(format!("[tcp_node] stdout error: {error}"));
-                    break;
-                }
-            }
-        }
-    });
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines() {
-            match line {
-                Ok(line) => log_line(format!("[tcp_node] {line}")),
-                Err(error) => {
-                    log_line(format!("[tcp_node] stderr error: {error}"));
-                    break;
-                }
-            }
-        }
-    });
-    let address = match address_rx.recv_timeout(std::time::Duration::from_secs(60)) {
-        Ok(address) if address.octets()[0] & 0xfe == 0x02 => address,
-        Ok(address) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("tcp_node reported a non-Yggdrasil address: {address}").into());
-        }
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("tcp_node did not report its Ygg address: {error}").into());
-        }
-    };
-    Ok(Some(YggNodeRuntime {
-        child,
-        address,
-        socks,
-        connected_peers,
-        best_peer_rtt_ms,
-    }))
+    log_line(format!("Ygg: library node address {address}, target {target}, manual peers {}", manual_peers.len()));
+    Ok(Some(YggNodeRuntime { runtime, address, connected_peers, best_peer_rtt_ms }))
 }
 
 fn configured_ygg_addr() -> Result<Option<Ipv6Addr>, Box<dyn std::error::Error>> {
@@ -353,13 +211,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Адрес привязки: 127.0.0.1 по умолчанию; 0.0.0.0 — чтобы подключаться из локальной сети.
     let host = std::env::var("SC_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let public_port = read_env_port("SC_PUBLIC_PORT", 7700)?;
-    let socks = configured_socks()?;
-    let ygg_node = start_ygg_node(&dir, port, public_port, socks)?;
+    let ygg_node = start_ygg_node(&dir, port, public_port)?;
     let configured_ygg = configured_ygg_addr()?;
     let ygg_addr = match (&ygg_node, configured_ygg) {
         (Some(node), Some(configured)) if node.address != configured => {
             return Err(format!(
-                "SC_YGG_ADDR ({configured}) does not match the bundled tcp_node address ({})",
+                "SC_YGG_ADDR ({configured}) does not match the Yggdrasil-lite library address ({})",
                 node.address
             )
             .into());
@@ -368,7 +225,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, configured) => configured,
     };
     let ygg = ygg_addr.map(|addr| addr.octets());
-    let socks = ygg_node.as_ref().and_then(|node| node.socks).or(socks);
     if ygg.is_none() {
         log_line("Ygg: disabled; set SC_YGG_ADDR and use SC_YGG_NODE=off for an external node");
     }
@@ -428,7 +284,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &dir,
         node_id,
         node_address.clone(),
-        socks,
         node_seed,
         trusted_node_keys,
         bootstrap,
@@ -500,7 +355,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ledger_path,
         p2p,
         raft,
-        socks,
     });
     let store: &'static Mutex<Store> = Box::leak(Box::new(store));
 
@@ -514,7 +368,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let active_http_connections = Arc::new(AtomicUsize::new(0));
     start_crawler(
         store,
-        socks,
         ygg_node
             .as_ref()
             .map(|node| Arc::clone(&node.connected_peers)),
@@ -993,7 +846,7 @@ fn release_share(body: &[u8], store: &Mutex<Store>) -> Resp {
 }
 
 fn submit_transaction(body: &[u8], store: &Mutex<Store>) -> Resp {
-    let (leader_id, local_id, leader_address, socks) = {
+    let (leader_id, local_id, leader_address) = {
         let s = store.lock().unwrap();
         let leader = s.raft.leader_id();
         let address = leader.and_then(|id| {
@@ -1002,14 +855,14 @@ fn submit_transaction(body: &[u8], store: &Mutex<Store>) -> Resp {
                 .get(&id)
                 .map(|node| raft::public_address(&node.addr))
         });
-        (leader, s.raft.id, address, s.socks)
+        (leader, s.raft.id, address)
     };
     if leader_id != Some(local_id) {
         let Some(address) = leader_address else {
             return resp(503, b"quorum leader is unavailable".to_vec());
         };
         let leader_url = format!("http://{address}");
-        return match p2p::http_request(&leader_url, "POST", "/n/v1/tx", body, socks) {
+        return match p2p::http_request(&leader_url, "POST", "/n/v1/tx", body) {
             Ok(response) => resp(response.status, response.body),
             Err(error) => resp(
                 503,
@@ -1275,7 +1128,6 @@ fn start_console(
 
 fn start_crawler(
     store: &'static Mutex<Store>,
-    socks: Option<SocketAddr>,
     ygg_peers: Option<Arc<AtomicUsize>>,
     ygg_best_rtt_ms: Option<Arc<AtomicUsize>>,
 ) {
@@ -1299,7 +1151,6 @@ fn start_crawler(
     std::thread::spawn(move || loop {
         sync_once(
             store,
-            socks,
             &bootstrap,
             ygg_peers.as_deref(),
             ygg_best_rtt_ms.as_deref(),
@@ -1310,7 +1161,6 @@ fn start_crawler(
 
 fn sync_once(
     store: &'static Mutex<Store>,
-    socks: Option<std::net::SocketAddr>,
     bootstrap: &[String],
     ygg_peers: Option<&AtomicUsize>,
     ygg_best_rtt_ms: Option<&AtomicUsize>,
@@ -1338,7 +1188,7 @@ fn sync_once(
                 let base = base.clone();
                 let self_record = self_record.as_deref();
                 scope.spawn(move || {
-                    if let Err(e) = sync_peer(store, &base, self_record, socks) {
+                    if let Err(e) = sync_peer(store, &base, self_record) {
                         log_line(format!("P2P sync {base}: {e}"));
                     }
                 });
@@ -1362,14 +1212,13 @@ fn sync_peer(
     store: &'static Mutex<Store>,
     base: &str,
     self_record: Option<&[u8]>,
-    socks: Option<std::net::SocketAddr>,
 ) -> Result<(), String> {
     if let Some(record) = self_record {
-        p2p_request(base, "POST", "/p2p/v1/announce", record, socks)
+        p2p_request(base, "POST", "/p2p/v1/announce", record)
             .map_err(|error| format!("announce: {error}"))?;
     }
 
-    let peers = p2p_request(base, "GET", "/p2p/v1/peers", &[], socks)
+    let peers = p2p_request(base, "GET", "/p2p/v1/peers", &[])
         .map_err(|error| format!("peers: {error}"))?;
     let mut r = Reader::new(&peers);
     let n = r.uv().map_err(|e| e.0)?;
@@ -1385,15 +1234,14 @@ fn sync_peer(
     }
     r.done().map_err(|e| e.0)?;
 
-    sync_pull(store, base, socks).map_err(|error| format!("pull: {error}"))?;
-    sync_push(store, base, socks).map_err(|error| format!("push: {error}"))?;
+    sync_pull(store, base).map_err(|error| format!("pull: {error}"))?;
+    sync_push(store, base).map_err(|error| format!("push: {error}"))?;
     Ok(())
 }
 
 fn sync_pull(
     store: &'static Mutex<Store>,
     base: &str,
-    socks: Option<std::net::SocketAddr>,
 ) -> Result<(), String> {
     const MAX_DOWNLOADS_PER_PEER: usize = 500;
     let mut downloaded = 0;
@@ -1404,7 +1252,7 @@ fn sync_pull(
             "/p2p/v1/index?since={}&offset={}",
             cursor.since, cursor.offset
         );
-        let raw = p2p_request(base, "GET", &path, &[], socks).map_err(|error| {
+        let raw = p2p_request(base, "GET", &path, &[]).map_err(|error| {
             format!(
                 "index since={} offset={}: {error}",
                 cursor.since, cursor.offset
@@ -1466,7 +1314,7 @@ fn sync_pull(
                 return Ok(());
             }
             let block_path = format!("/p2p/v1/block/{}", to_hex(cid));
-            let block = p2p_request(base, "GET", &block_path, &[], socks)
+            let block = p2p_request(base, "GET", &block_path, &[])
                 .map_err(|error| format!("download block {}: {error}", to_hex(cid)))?;
             let result = store.lock().unwrap().p2p.store_block(&block);
             if let Err(e) = result {
@@ -1529,7 +1377,6 @@ fn sync_pull(
 fn sync_push(
     store: &'static Mutex<Store>,
     base: &str,
-    socks: Option<std::net::SocketAddr>,
 ) -> Result<(), String> {
     const PAGE: usize = 500;
     let cursor = store.lock().unwrap().p2p.cursor(base, true);
@@ -1543,7 +1390,7 @@ fn sync_push(
         let Some(block) = store.lock().unwrap().p2p.get_block(&item.cid) else {
             return Err(format!("local block {} is missing", to_hex(&item.cid)));
         };
-        if let Err(e) = p2p_request(base, "PUT", "/p2p/v1/block", &block, socks) {
+        if let Err(e) = p2p_request(base, "PUT", "/p2p/v1/block", &block) {
             store
                 .lock()
                 .unwrap()
@@ -1585,9 +1432,8 @@ fn p2p_request(
     method: &str,
     path: &str,
     body: &[u8],
-    socks: Option<std::net::SocketAddr>,
 ) -> Result<Vec<u8>, String> {
-    let response = p2p::http_request(base, method, path, body, socks)?;
+    let response = p2p::http_request(base, method, path, body)?;
     let success = if method == "GET" {
         response.status == 200
     } else {

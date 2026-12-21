@@ -588,9 +588,8 @@ pub fn http_request(
     method: &str,
     path: &str,
     body: &[u8],
-    socks: Option<SocketAddr>,
 ) -> Result<HttpResponse, String> {
-    http_request_with_timeout(base, method, path, body, socks, Duration::from_secs(30))
+    http_request_with_timeout(base, method, path, body, Duration::from_secs(30))
 }
 
 pub fn http_request_with_timeout(
@@ -598,47 +597,14 @@ pub fn http_request_with_timeout(
     method: &str,
     path: &str,
     body: &[u8],
-    socks: Option<SocketAddr>,
     timeout: Duration,
 ) -> Result<HttpResponse, String> {
     let (host, port) = parse_ygg_url(base)?;
-    let mut stream = if let Some(proxy) = socks {
-        let mut s = TcpStream::connect_timeout(&proxy, timeout)
-            .map_err(|e| format!("SOCKS connect: {e}"))?;
-        s.set_read_timeout(Some(timeout)).ok();
-        s.set_write_timeout(Some(timeout)).ok();
-        s.write_all(&[5, 1, 0]).map_err(|e| e.to_string())?;
-        let mut greeting = [0; 2];
-        s.read_exact(&mut greeting).map_err(|e| e.to_string())?;
-        if greeting != [5, 0] {
-            return Err("SOCKS5 proxy rejected no-auth".into());
-        }
-        let mut connect = vec![5, 1, 0, 4];
-        connect.extend_from_slice(&host.octets());
-        connect.extend_from_slice(&port.to_be_bytes());
-        s.write_all(&connect).map_err(|e| e.to_string())?;
-        let mut response = [0; 4];
-        s.read_exact(&mut response).map_err(|e| e.to_string())?;
-        if response[0] != 5 || response[1] != 0 {
-            return Err(format!("SOCKS5 connect failed: {}", response[1]));
-        }
-        let addr_len = match response[3] {
-            1 => 4,
-            3 => {
-                let mut n = [0; 1];
-                s.read_exact(&mut n).map_err(|e| e.to_string())?;
-                n[0] as usize
-            }
-            4 => 16,
-            _ => return Err("invalid SOCKS5 address type".into()),
-        };
-        let mut discard = vec![0; addr_len + 2];
-        s.read_exact(&mut discard).map_err(|e| e.to_string())?;
-        s
-    } else {
-        TcpStream::connect_timeout(&SocketAddr::new(std::net::IpAddr::V6(host), port), timeout)
-            .map_err(|e| format!("peer connect: {e}"))?
-    };
+    let mut stream = TcpStream::connect_timeout(
+        &SocketAddr::new(std::net::IpAddr::V6(host), port),
+        timeout,
+    )
+    .map_err(|e| format!("peer connect: {e}"))?;
     stream.set_read_timeout(Some(timeout)).ok();
     stream.set_write_timeout(Some(timeout)).ok();
     let request = format!(

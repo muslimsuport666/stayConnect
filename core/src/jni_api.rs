@@ -312,3 +312,90 @@ pub extern "system" fn Java_com_stayconnect_app_p2p_ElectionCore_elive(
 pub extern "system" fn Java_com_stayconnect_app_p2p_ElectionCore_ebehind(_env: JNIEnv, _class: JClass, h: jlong) -> jboolean {
     if unsafe { cons(h) }.behind() { JNI_TRUE } else { JNI_FALSE }
 }
+
+// ---------------- Yggdrasil-lite: com.stayconnect.app.p2p.YggCore ----------------
+
+unsafe fn ygg(handle: jlong) -> &'static mut crate::ygg::YggRuntime {
+    &mut *(handle as *mut crate::ygg::YggRuntime)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_ncreate(
+    mut env: JNIEnv,
+    _class: JClass,
+    seed: JByteArray,
+    target: jint,
+    lan_slots: jint,
+) -> jlong {
+    let seed = match env.convert_byte_array(&seed) {
+        Ok(v) if v.len() == 32 => v,
+        _ => return 0,
+    };
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&seed);
+    Box::into_raw(Box::new(crate::ygg::YggRuntime::open(
+        key,
+        target.max(1) as usize,
+        lan_slots.max(0) as usize,
+    ))) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_ndestroy(_env: JNIEnv, _class: JClass, handle: jlong) {
+    if handle != 0 {
+        unsafe { drop(Box::from_raw(handle as *mut crate::ygg::YggRuntime)) }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_naddress(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jni::sys::jstring {
+    let hex = unsafe { ygg(handle) }.address_hex();
+    env.new_string(hex)
+        .map(|value| value.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_nlisten(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    port: jint,
+) {
+    unsafe { ygg(handle) }.listen(port as u16);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_npeerCount(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jint {
+    unsafe { ygg(handle) }.peer_count() as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_stayconnect_app_p2p_YggCore_naddPeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    uri: JString,
+    lan: jint,
+) -> jbyteArray {
+    let uri: String = match env.get_string(&uri) {
+        Ok(value) => value.into(),
+        Err(_) => return env.byte_array_from_slice(&[0])
+            .map(|value| value.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+    };
+    let ok = unsafe { ygg(handle) }
+        .add_peer(&uri, lan != 0)
+        .is_ok();
+    env.byte_array_from_slice(&[if ok { 1 } else { 0 }])
+        .map(|value| value.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}

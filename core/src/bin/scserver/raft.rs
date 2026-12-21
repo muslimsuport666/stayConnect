@@ -127,7 +127,6 @@ pub fn node_id(address: &str) -> NodeId {
 
 #[derive(Clone)]
 struct YggNetwork {
-    socks: Option<SocketAddr>,
     node_id: NodeId,
     node_seed: [u8; 32],
 }
@@ -164,14 +163,12 @@ impl YggNetwork {
         })?;
         let base = format!("http://{address}");
         let path = format!("/raft/v1/{endpoint}");
-        let socks = self.socks;
         let response = tokio::task::spawn_blocking(move || {
             crate::p2p::http_request_with_timeout(
                 &base,
                 "POST",
                 &path,
                 &signed_body,
-                socks,
                 Duration::from_secs(5),
             )
         })
@@ -274,7 +271,6 @@ impl ServerRaft {
         data_dir: &std::path::Path,
         id: NodeId,
         address: String,
-        socks: Option<SocketAddr>,
         node_seed: [u8; 32],
         trusted_node_keys: BTreeMap<NodeId, [u8; 32]>,
         bootstrap: bool,
@@ -296,7 +292,6 @@ impl ServerRaft {
             id,
             Arc::new(config),
             YggNetwork {
-                socks,
                 node_id: id,
                 node_seed,
             },
@@ -757,8 +752,7 @@ mod tests {
             )
             .unwrap(),
             raft: Arc::clone(&rafts[0]),
-            socks: None,
-        });
+            });
         let request = register_request(&admin_seed, &[4; 16]);
         let response = crate::submit_transaction(&request, &store);
         assert_eq!(response.code, 200);

@@ -57,7 +57,7 @@ android {
     }
 
     packaging {
-        // tcp_node запускается как процесс, поэтому .so должен распаковываться на диск.
+        // Библиотека sccore/Yggdrasil-lite загружается через JNI без отдельного tcp_node процесса.
         jniLibs.useLegacyPackaging = true
         resources.merges += setOf("META-INF/**/LICENSE*", "META-INF/**/NOTICE*")
         resources.excludes += setOf(
