@@ -1472,12 +1472,17 @@ mod tests {
     };
     use std::io::{Cursor, ErrorKind};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn temp_path() -> PathBuf {
+        let suffix = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!(
-            "stayconnect-scserver-test-{}-{}",
+            "stayconnect-scserver-test-{}-{}-{}",
             std::process::id(),
-            now_ms()
+            now_ms(),
+            suffix
         ))
     }
 
