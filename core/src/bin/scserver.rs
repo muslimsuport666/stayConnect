@@ -158,6 +158,16 @@ fn write_ygg_peer_file(
     Ok(Some(path))
 }
 
+fn fetch_public_peer_list() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let output = std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "20", "https://publicpeers.neilalexander.dev/publicnodes.json"])
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("public Ygg peer download failed with {}", output.status).into());
+    }
+    Ok(output.stdout)
+}
+
 fn start_ygg_node(
     data_dir: &Path,
     _app_port: u16,
@@ -178,12 +188,21 @@ fn start_ygg_node(
     let key_path = data_dir.join("ygg.key");
     let seed = load_or_make_key(&key_path)?;
     let mut runtime = sccore::ygg::YggRuntime::open(seed, target as usize, 0);
+    if manual_peers.is_empty() {
+        match fetch_public_peer_list() {
+            Ok(json) => {
+                let imported = runtime.import_peer_list(&json);
+                log_line(format!("Ygg: imported {} public peer candidates", imported));
+            }
+            Err(error) => log_line(format!("Ygg: public peer download failed: {error}")),
+        }
+    }
     for peer in &manual_peers {
         runtime.add_peer(peer, false).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
     }
     runtime.listen(public_port);
     let address = Ipv6Addr::from(runtime.address().0);
-    let connected_peers = Arc::new(AtomicUsize::new(runtime.peer_count()));
+    let connected_peers = runtime.peer_count_handle();
     let best_peer_rtt_ms = Arc::new(AtomicUsize::new(0));
     log_line(format!("Ygg: library node address {address}, target {target}, manual peers {}", manual_peers.len()));
     Ok(Some(YggNodeRuntime { runtime, address, connected_peers, best_peer_rtt_ms }))

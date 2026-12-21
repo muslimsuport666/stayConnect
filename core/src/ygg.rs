@@ -4,7 +4,7 @@ use rand::rngs::OsRng;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use yggdrasil_lite::{Action, Address, CandidateSource, Endpoint, TcpEvent};
 
 pub struct YggRuntime {
     endpoint: Arc<Mutex<Endpoint>>,
+    connected: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -19,8 +20,10 @@ pub struct YggRuntime {
 impl YggRuntime {
     pub fn open(seed: [u8; 32], target_outbound: usize, lan_slots: usize) -> Self {
         let endpoint = Arc::new(Mutex::new(Endpoint::new_with_lan(seed, None, target_outbound, lan_slots)));
+        let connected = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let thread_endpoint = Arc::clone(&endpoint);
+        let thread_connected = Arc::clone(&connected);
         let thread_stop = Arc::clone(&stop);
         let thread = thread::spawn(move || {
             let mut rng = OsRng;
@@ -83,10 +86,11 @@ impl YggRuntime {
                         Self::run_action(&mut streams, &action);
                     }
                 }
+                thread_connected.store(thread_endpoint.lock().unwrap().peer_count(), Ordering::Relaxed);
                 thread::sleep(Duration::from_millis(100));
             }
         });
-        Self { endpoint, stop, thread: Some(thread) }
+        Self { endpoint, connected, stop, thread: Some(thread) }
     }
 
     fn run_action(streams: &mut HashMap<usize, TcpStream>, action: &Action) {
@@ -154,7 +158,11 @@ impl YggRuntime {
     }
 
     pub fn peer_count(&self) -> usize {
-        self.endpoint.lock().unwrap().peer_count()
+        self.connected.load(Ordering::Relaxed)
+    }
+
+    pub fn peer_count_handle(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.connected)
     }
 }
 
